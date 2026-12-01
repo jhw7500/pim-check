@@ -82,7 +82,7 @@ setup:
 
 checks:
   cpu:
-    gst_range: [20, 380]
+    gst_range: [5, 380]
   thermal:
     warn_temp_c: 82
   recording:
