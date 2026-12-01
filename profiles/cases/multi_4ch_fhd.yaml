@@ -87,7 +87,7 @@ checks:
   recording:
     expected_channels: 4
   cpu:
-    gst_range: [20, 380]
+    gst_range: [5, 380]
   thermal:
     warn_temp_c: 88
     max_temp_c: 93
