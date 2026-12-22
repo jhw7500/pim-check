@@ -238,6 +238,39 @@ def test_report_error_is_still_raised_after_verified_recovery(campaign, tmp_path
         _cli(campaign, tmp_path, monkeypatch, render=_broken_report)
 
 
+def _break_next_profile_while_running(campaign):
+    """The first case passes, but the next case's profile is unreadable when its turn comes."""
+    make_engine = campaign["engine_factory"]
+
+    def engine_factory(*args):
+        (campaign["profiles"] / "cases" / "readonly.yaml").write_text("name: [unclosed\n")
+        return make_engine(*args)
+
+    campaign["engine_factory"] = engine_factory
+
+
+@pytest.mark.parametrize("stage", ["adopt", "reset"])
+def test_cli_exit_reports_unverified_recovery_when_the_plan_crashes(
+        campaign, tmp_path, monkeypatch, capsys, stage):
+    campaign["failures"]["stage"] = stage
+    _break_next_profile_while_running(campaign)
+
+    assert _cli(campaign, tmp_path, monkeypatch) == pim_check.EXIT_RECOVERY_UNVERIFIED
+    captured = capsys.readouterr()
+    assert "FAULT_RECOVERY_UNVERIFIED: campaign restore" in captured.out
+    assert "ParserError" in captured.err
+    assert campaign["sessions"][-1].close.called
+
+
+def test_plan_crash_is_still_raised_after_verified_recovery(campaign, tmp_path, monkeypatch):
+    campaign["failures"]["stage"] = None
+    _break_next_profile_while_running(campaign)
+
+    with pytest.raises(yaml.YAMLError):
+        _cli(campaign, tmp_path, monkeypatch)
+    assert len(campaign["reset_calls"]) == 1
+
+
 def test_cli_exit_and_replayed_viewer_include_final_restore_failure(campaign, tmp_path, monkeypatch):
     events = tmp_path / "events"
 

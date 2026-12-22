@@ -69,6 +69,14 @@ class MixedTargetError(ValueError):
     """
 
 
+class RecoveryUnverifiedError(RuntimeError):
+    """plan 이 예외로 중단됐고 보드 복구도 확인하지 못했다 (pim-check#211).
+
+    중단되면 결과 목록이 호출자에게 가지 않으므로 복구 실패를 이 타입으로 알린다.
+    원래 예외는 __cause__ 에 있다.
+    """
+
+
 @dataclass
 class Plan:
     """선언적 릴리스 플랜.
@@ -653,6 +661,10 @@ def execute_plan(plan: Plan, profiles_dir: str,
 
     Returns:
         list[CaseExecution] — plan 순서의 case 결과와 최종 복원 실패 시 cleanup 결과.
+
+    Raises:
+        RecoveryUnverifiedError: 실행이 예외로 중단됐고 보드 복구도 확인하지 못했을 때.
+            복구가 확인됐으면 원래 예외가 그대로 올라간다.
     """
     # 지연 import — testability (plan.py 자체는 engine 미의존)
     if engine_factory is None:
@@ -737,6 +749,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
     # 사후 수확 블록에 도달하지 못해도 원장·스냅샷이 여기 남아 있다.
     _mgr_holder: list = []
     case_name = ""
+    loop_error: Exception | None = None
 
     try:
         for idx, (section, case_name) in enumerate(resolved, 1):
@@ -906,6 +919,9 @@ def execute_plan(plan: Plan, profiles_dir: str,
             wait = plan.execution["wait_between_cases"]
             if wait > 0 and idx < total:
                 time.sleep(wait)
+    except Exception as exc:
+        loop_error = exc
+        raise
     finally:
         if (_mgr_holder and getattr(
                 _mgr_holder[0], "_recovery_outcome_uncertain", False) is True):
@@ -1047,6 +1063,10 @@ def execute_plan(plan: Plan, profiles_dir: str,
                 last_ssh.close()
             except Exception:  # noqa: BLE001
                 pass
+        if loop_error is not None and (
+                uncertain_recovery or fault_recovery_failed
+                or has_unverified_recovery(executions)):
+            raise RecoveryUnverifiedError(f"plan aborted: {loop_error}") from loop_error
 
     return executions
 

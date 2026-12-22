@@ -21,7 +21,8 @@
 복구 상태가 확인된 일반 실행·보고 오류의 기존 예외 전달 동작은 유지한다.
 Plan gate는 FAULT_RECOVERY_UNVERIFIED가 있으면 합격률 임계값보다 우선하여 FAIL을 낸다.
 카메라 복구 결과를 알 수 없어 중단한 Plan도 이 표시를 남긴다.
-Plan CLI는 이 표시가 있으면 일반 FAIL(1)이 아니라 4를 반환한다. 보고서 저장이 실패해도 4를 유지한다.
+Plan CLI는 이 표시가 있으면 일반 FAIL(1)이 아니라 4를 반환한다. 보고서 저장이 실패하거나 실행 중 예외로
+중단돼도 4를 유지한다.
 나머지 Plan 종료 코드는 0(PASS), 1(FAIL), 2(WARN), 3(실행 전 거부)이다.
 
 --parallel은 한 타겟이라도 복구 상태를 확인하지 못하면 코드 4를 반환한다. 요약에
@@ -35,7 +36,8 @@ Plan CLI는 이 표시가 있으면 일반 FAIL(1)이 아니라 4를 반환한�
 - scripts/auto_chain.sh, scripts/auto_overnight.sh, scripts/auto_weekend.sh는 Plan이
   0~3으로 끝났을 때만 다음 Plan을 실행한다. 4이거나 중단·강제 종료된 코드(130, 137 등)면
   그 코드로 끝나고, 완료 표시 파일에 `STOPPED plan=... exit=...`을 남긴다.
-- with_pim_board.sh가 보드를 점유하지 못했을 때도 종료 코드가 4다. 이때는 Plan 로그가 없다.
+- with_pim_board.sh가 보드를 점유하지 못했을 때도 종료 코드가 4다. 이때는 pim_check.py가
+  시작되지 않아 출력이 없다.
 
 ### 설정 파일 복원 확인
 
