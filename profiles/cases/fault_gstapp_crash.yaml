@@ -7,7 +7,10 @@ description: "gstApp 강제 kill 후 시스템의 감지 + 자동 회복 능력 
 tags: [fault, injection]
 
 setup:
-  inject_command: "pkill -9 gstApp; sleep 2; echo 'gstApp killed'"
+  inject_command:
+    # 사전 PID를 남겨 실제 종료/재기동이 발생했는지 증명한다.
+    - "rm -f /tmp/pim_fault_gstapp_oldpid; P=$(pgrep -x gstApp | head -1); [ -n \"$P\" ] && { echo \"$P\" > /tmp/pim_fault_gstapp_oldpid; pkill -9 gstApp; } || echo INJECT_FAILED"
+    - "sleep 2"
 
 checks:
   # gstApp 을 의도적으로 죽이는 케이스 — producer 스냅샷이 kill 구간에 stale 이
@@ -23,6 +26,12 @@ checks:
       command: "for i in $(seq 1 12); do pgrep -x gstApp > /dev/null && { echo RESPAWNED:$((i*5))s; exit 0; }; sleep 5; done; echo NOT_RESPAWNED"
       expected_regex: "^RESPAWNED:"
       on_fail: "gstApp not respawned within 60s after crash"
+
+    # 재시작을 기다린 다음에 본다 — 종료 직후에는 새 PID 가 아직 없을 수 있다.
+    - name: "gstApp PID changed after injected crash"
+      command: "B=$(cat /tmp/pim_fault_gstapp_oldpid 2>/dev/null); A=$(pgrep -x gstApp | head -1); [ -n \"$B\" ] && [ -n \"$A\" ] && [ \"$A\" != \"$B\" ] && echo INJECT_CONFIRMED || echo INJECT_NOT_CONFIRMED"
+      expected: "INJECT_CONFIRMED"
+      on_fail: "gstApp PID가 바뀌지 않아 크래시 주입을 확인할 수 없음"
 
     # 2026-08 배포 조합부터 chk_cam_operate.sh 는 cam-operate.service 유닛으로
     # 관리된다 (이전에는 유닛이 없어 이 journalctl 이 항상 0 이었음 — 2026-06 확인).
