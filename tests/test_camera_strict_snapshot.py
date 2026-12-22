@@ -1,13 +1,18 @@
-"""Only reviewed camera-functional plans opt into fail-closed setup snapshots.
+"""Setup never changes a config whose original could not be saved on the host.
 
 Offline-only: no SSH to a board, config writes, reboots or sensor commands.
 """
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
 from plan import load_plan
-from setup import EDGECONF_PATH, ORD_VCM_PATH, SetupManager
+from setup import EDGECONF_PATH, ORD_VCM_PATH, SETUP_SSH_RETRIES, SetupManager
+
+
+@pytest.fixture(autouse=True)
+def no_retry_wait(monkeypatch):
+    monkeypatch.setattr("setup.SETUP_SSH_RETRY_WAIT", 0)
 
 
 def manager():
@@ -26,22 +31,23 @@ def test_camera_smoke_and_channels_require_strict_original_snapshot():
         assert plan.case_overrides["setup"]["require_snapshot"] is True
 
 
+@pytest.mark.parametrize("option", [{}, {"require_snapshot": True}])
 @pytest.mark.parametrize("path,config", [
     (EDGECONF_PATH, {"edgeconf_changes": {".VHL_CAM.fps": 15}}),
     (ORD_VCM_PATH, {"ord_vcm_changes": {".VCM.srt_enable": True}}),
 ])
-def test_failed_original_snapshot_aborts_before_backup_apply_or_reboot(path, config):
+def test_failed_original_snapshot_aborts_before_backup_apply_or_reboot(path, config, option):
     mgr = manager()
     mgr.snapshot_config.return_value = False
     mgr.reset_and_wait = MagicMock()
-    with pytest.raises(RuntimeError, match="strict camera snapshot unavailable"):
-        mgr.run_setup({"require_snapshot": True, "reboot_after": True, **config})
-    mgr.snapshot_config.assert_called_once_with(path)
+    with pytest.raises(RuntimeError, match="config snapshot failed"):
+        mgr.run_setup({"reboot_after": True, **option, **config})
+    assert mgr.snapshot_config.call_args_list == [call(path)] * (1 + SETUP_SSH_RETRIES)
     mgr.backup.assert_not_called()
     mgr.apply_changes.assert_not_called()
     mgr.reset_and_wait.assert_not_called()
     assert mgr._config_snapshots == {}
-    assert path in mgr._snapshot_failures
+    assert mgr._setup_mutation_attempted is False
 
 
 def test_second_config_snapshot_failure_never_applies_first_config():
@@ -54,15 +60,13 @@ def test_second_config_snapshot_failure_never_applies_first_config():
     mgr.backup.side_effect = lambda path: seen.append(("backup", path)) or True
     mgr.apply_changes.side_effect = lambda changes, path: seen.append(("apply", path))
     cfg = {
-        "require_snapshot": True,
         "edgeconf_changes": {".VHL_CAM.fps": 15},
         "ord_vcm_changes": {".VCM.srt_enable": True},
     }
-    with pytest.raises(RuntimeError, match="strict camera snapshot unavailable"):
+    with pytest.raises(RuntimeError, match="config snapshot failed"):
         mgr.run_setup(cfg)
-    assert seen == [
-        ("snapshot", EDGECONF_PATH), ("snapshot", ORD_VCM_PATH)
-    ]
+    assert seen == [("snapshot", EDGECONF_PATH)] + [
+        ("snapshot", ORD_VCM_PATH)] * (1 + SETUP_SSH_RETRIES)
     assert mgr._config_snapshots == {}
     mgr.backup.assert_not_called()
     mgr.apply_changes.assert_not_called()
@@ -77,7 +81,6 @@ def test_both_config_snapshots_finish_before_any_mutation():
     mgr.backup.side_effect = lambda path: seen.append(("backup", path)) or True
     mgr.apply_changes.side_effect = lambda changes, path: seen.append(("apply", path))
     cfg = {
-        "require_snapshot": True,
         "edgeconf_changes": {".VHL_CAM.fps": 15},
         "ord_vcm_changes": {".VCM.srt_enable": True},
     }
@@ -100,13 +103,6 @@ def test_strict_backup_failure_is_reported_not_silently_returned_false():
             "edgeconf_changes": {".VHL_CAM.fps": 15},
         })
     mgr.apply_changes.assert_not_called()
-
-
-def test_legacy_snapshot_failure_still_only_warns():
-    mgr = manager()
-    mgr.snapshot_config.return_value = False
-    assert mgr.run_setup({"edgeconf_changes": {".VHL_CAM.fps": 15}}) is True
-    mgr.apply_changes.assert_called_once()
 
 
 def test_strict_mode_config_matching_does_not_touch_or_reboot():

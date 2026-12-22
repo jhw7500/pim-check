@@ -502,10 +502,7 @@ class SetupManager:
         # teardown 복원 원본 — {conf_path: base64 문자열} (pim-check#65).
         # 보드의 .bak 을 쓰지 않는 이유는 snapshot_config 주석 참조.
         self._config_snapshots: dict[str, str] = {}
-        # 이번 setup 에서 스냅샷에 실패한 경로 (pim-check#82). 실패는 setup 을
-        # 중단시키지 않지만, plan 캠페인 복원이 "이 파일의 기준선은 밀렸을 수
-        # 있다" 를 판정하려면 실패 사실이 인스턴스에 남아야 한다.
-        self._snapshot_failures: set[str] = set()
+        self._snapshot_error = ""  # 마지막 저장 실패의 종류. 설정 내용은 담지 않는다.
         # 이번 setup 이 실제로 쓰기를 시도한 설정 파일. 값이 이미 같아 건너뛴
         # 파일은 넣지 않는다.
         self._changed_conf_paths: set[str] = set()
@@ -584,14 +581,17 @@ class SetupManager:
         self._config_snapshots.pop(conf_path, None)
         try:
             out = self.ssh.run(f"base64 -w0 {conf_path} 2>/dev/null")
-        except Exception:
+        except Exception as exc:
+            self._snapshot_error = type(exc).__name__
             return False
         compact = re.sub(r"\s+", "", out or "")
         if not compact:
+            self._snapshot_error = "empty response"
             return False
         try:
             json.loads(base64.b64decode(compact, validate=True))
         except Exception:
+            self._snapshot_error = "not a JSON file"
             return False
         self._config_snapshots[conf_path] = compact
         return True
@@ -1406,15 +1406,12 @@ class SetupManager:
         self._ready_ae_targets = list(ready_ae_targets or [])
         self._ae_match_at = None    # 이번 setup 의 AE 정착 타이머 초기화
         self._config_snapshots = {}  # 이번 setup 의 복원 원본 (이전 케이스 잔존 제거)
-        self._snapshot_failures = set()  # 이번 setup 의 스냅샷 실패 (#82)
         self._changed_conf_paths = set()
         edge_changes = setup_config.get("edgeconf_changes", {})
         ord_changes = setup_config.get("ord_vcm_changes", {})
         inject = setup_config.get("inject_command")
-        # Opt-in physical QA fail-closed admission. Legacy case behavior is
-        # unchanged unless the reviewed plan explicitly requests it.
-        require_snapshot = setup_config.get("require_snapshot", False)
-        if type(require_snapshot) is not bool:
+        # 이제 모든 케이스가 원본 저장을 요구한다. 이 옵션은 plan 이 그 요구를 적어 두는 표시다.
+        if type(setup_config.get("require_snapshot", False)) is not bool:
             raise ValueError("setup.require_snapshot must be a boolean")
 
         if not edge_changes and not ord_changes:
@@ -1448,17 +1445,10 @@ class SetupManager:
         # Capture ALL configurations that will change BEFORE the first write.
         # If either snapshot is missing, no edgeconf/ORD mutation or reboot is
         # allowed. Host-memory snapshots do not survive SIGKILL/power loss.
-        if require_snapshot:
-            needs = (
-                (EDGECONF_PATH, bool(edge_changes) and not edge_match),
-                (ORD_VCM_PATH, bool(ord_changes) and not ord_match),
-            )
-            for path, needed in needs:
-                if needed and not self.snapshot_config(path):
-                    self._snapshot_failures.add(path)
-                    self._config_snapshots.clear()  # no partial preflight basis
-                    self._local0_log(f"setup ABORT — strict snapshot unavailable: {path}")
-                    raise RuntimeError(f"strict camera snapshot unavailable: {path}")
+        if not edge_match:
+            self._snapshot_or_fail(EDGECONF_PATH)
+        if not ord_match:
+            self._snapshot_or_fail(ORD_VCM_PATH)
 
         self._local0_log(
             f"setup START — edge_changes={len(edge_changes)} ord_changes={len(ord_changes)}"
@@ -1466,11 +1456,6 @@ class SetupManager:
 
         if edge_changes and not edge_match:
             print(f"edgeconf differs — applying {len(edge_changes)} changes...")
-            # 복원 원본은 **변경 전에** 찍어야 한다. 스냅샷 실패는 '이번 케이스는
-            # 복원 불가'일 뿐 오늘 동작과 같으므로 경고만 하고 진행한다 —
-            # 케이스를 죽이는 편이 더 나쁘다.
-            if not require_snapshot:
-                self._snapshot_or_warn(EDGECONF_PATH)
             if not self.backup(EDGECONF_PATH):
                 print("ERROR: Failed to backup edgeconf — aborting setup")
                 self._local0_log("setup ABORT — edgeconf backup failed")
@@ -1482,8 +1467,6 @@ class SetupManager:
 
         if ord_changes and not ord_match:
             print(f"ord_vcm_conf differs — applying {len(ord_changes)} changes...")
-            if not require_snapshot:
-                self._snapshot_or_warn(ORD_VCM_PATH)
             if not self.backup(ORD_VCM_PATH):
                 print("ERROR: Failed to backup ord_vcm_conf — aborting setup")
                 self._local0_log("setup ABORT — ord_vcm backup failed")
@@ -1519,18 +1502,25 @@ class SetupManager:
             self._exec_commands(inject, "INJECT")
         return True
 
-    def _snapshot_or_warn(self, conf_path: str) -> None:
-        """복원 원본 스냅샷. 실패해도 setup 을 중단하지 않고 경고만 남긴다.
+    def _snapshot_or_fail(self, conf_path: str) -> None:
+        """복원 원본을 저장한다. 재시도해도 안 되면 RuntimeError.
 
-        실패 경로는 `_snapshot_failures` 에 남긴다 — 이 경고는 "이 케이스는 복원
-        불가" 까지만 말하고, 캠페인 기준선이 밀렸는지는 plan 이 채택 시점과
-        대조해야 알 수 있다 (#82).
+        원본 없이 설정을 바꾸면 되돌리지 못한 채 PASS 로 끝날 수 있다. ssh.run 의
+        재시도는 접속 오류만 다루므로, 비거나 깨진 응답까지 다시 읽으려고 여기서 반복한다.
         """
-        if self.snapshot_config(conf_path):
-            return
-        self._snapshot_failures.add(conf_path)
-        print(f"WARNING: Failed to snapshot {conf_path} — teardown restore unavailable")
-        self._local0_log(f"setup SNAPSHOT FAILED — {conf_path} (no teardown restore)")
+        attempts = 1 + SETUP_SSH_RETRIES
+        for attempt in range(1, attempts + 1):
+            if self.snapshot_config(conf_path):
+                return
+            print(f"WARNING: Failed to snapshot {conf_path} ({attempt}/{attempts}): "
+                  f"{self._snapshot_error}")
+            if attempt < attempts:
+                time.sleep(SETUP_SSH_RETRY_WAIT)
+        self._config_snapshots.clear()  # 아무것도 바꾸지 않았으므로 복원 대상도 없다
+        self._local0_log(
+            f"setup ABORT — config snapshot failed: {conf_path} ({self._snapshot_error})")
+        raise RuntimeError(f"config snapshot failed [{conf_path}] ({self._snapshot_error}); "
+                           "case settings were not applied")
 
     def _restore_conf(self, conf_path: str) -> str | None:
         """호스트 스냅샷으로 복원하고, 불가하면 보드 .bak 로 폴백한다. 복원한 내용을 돌려준다.
@@ -1553,17 +1543,20 @@ class SetupManager:
                 f"teardown RESTORE via board .bak (no snapshot) — {conf_path}")
         return self.restore(conf_path)
 
-    def adopt_snapshots(self, snapshots: dict, changed_paths=()) -> None:
+    def changed_snapshots(self) -> dict[str, str]:
+        """이번 setup 이 실제로 쓴 파일의 복원 원본만 돌려준다."""
+        return {path: snap for path, snap in self._config_snapshots.items()
+                if path in self._changed_conf_paths}
+
+    def adopt_snapshots(self, snapshots: dict) -> None:
         """다른 매니저가 찍은 복원 원본을 물려받는다.
 
         plan 은 케이스마다 teardown 하지 않고 캠페인 끝에서 한 번만 정리하므로,
         마지막 케이스의 매니저가 들고 있는 스냅샷(= 마지막 케이스 **직전** 상태)이
         아니라 **캠페인 시작 전** 상태로 되돌려야 한다 (pim-check#68).
-
-        changed_paths 는 캠페인이 바꿨지만 스냅샷을 찍지 못한 파일을 더한다.
         """
         self._config_snapshots = dict(snapshots)
-        self._changed_conf_paths = set(snapshots) | set(changed_paths)
+        self._changed_conf_paths = set(snapshots)
 
     def _paths_to_restore(self, declared: list[str]) -> list[str]:
         """설정에 적힌 파일 중 실제로 바뀐 파일만 고른다.
@@ -1571,8 +1564,7 @@ class SetupManager:
         바꾸지 않은 파일은 되돌릴 원본이 없다. 그 파일의 보드 `.bak` 이 없거나
         오래됐다고 해서 바꾼 파일의 복원과 재부팅까지 막으면 안 된다.
         """
-        changed = (self._changed_conf_paths
-                   or set(self._config_snapshots) | self._snapshot_failures)
+        changed = self._changed_conf_paths or set(self._config_snapshots)
         if not changed:
             return declared  # run_setup 기록이 없으면 적힌 대로 복원한다
         return [path for path in declared if path in changed]

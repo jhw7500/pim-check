@@ -52,7 +52,7 @@ def test_web_partial_apply_failure_restores_even_without_recovery_command():
     mgr = SetupManager(ssh)
     mgr._local0_log = MagicMock()
     mgr.check_current = MagicMock(return_value=False)
-    mgr._snapshot_or_warn = MagicMock()
+    mgr._snapshot_or_fail = MagicMock()
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock(side_effect=RuntimeError("partial configuration write"))
     mgr._restore_conf = MagicMock()

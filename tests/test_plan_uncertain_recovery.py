@@ -36,7 +36,6 @@ def test_plan_does_not_retry_continue_or_teardown_ambiguous_recovery(tmp_path):
     def setup_factory(ssh):
         mgr = MagicMock()
         mgr._config_snapshots = {EDGECONF_PATH: "baseline"}
-        mgr._snapshot_failures = set()
         mgr._recovery_outcome_uncertain = False
 
         def fail_setup(_cfg, **_kw):

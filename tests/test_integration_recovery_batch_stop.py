@@ -140,6 +140,7 @@ def test_completed_setup_side_recovery_does_not_block_campaign_restore(tmp_path)
 
         def apply(config, **kwargs):
             mgr._config_snapshots = {EDGECONF_PATH: "original-snapshot"}
+            mgr._changed_conf_paths = {EDGECONF_PATH}
             return True
         mgr.run_setup = apply
         mgr._local0_log = lambda message: None
