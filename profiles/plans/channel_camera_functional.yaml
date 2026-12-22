@@ -82,8 +82,8 @@ case_overrides:
           [ "$CH" != INVALID ] && [ -n "$CH" ] ||
           { echo FAIL:CHANNEL_SET; exit 0; };
           EX=$(jq -r --argjson ch "$CH"
-          '[.VHL_CAM.i2c2.ch0.bps[1],.VHL_CAM.i2c2.ch1.bps[1],
-          .VHL_CAM.i2c1.ch2.bps[1],.VHL_CAM.i2c1.ch3.bps[1]] |
+          '[.VHL_CAM.i2c2.ch0.bps[0],.VHL_CAM.i2c2.ch1.bps[0],
+          .VHL_CAM.i2c1.ch2.bps[0],.VHL_CAM.i2c1.ch3.bps[0]] |
           .[$ch] // 0' /root/shared_v/edgeconf_pim.json 2>/dev/null);
           case "$EX" in ''|*[!0-9]*) echo FAIL:BPS_SETPOINT; exit 0;; esac;
           [ "$EX" -gt 0 ] || { echo FAIL:BPS_SETPOINT; exit 0; };
