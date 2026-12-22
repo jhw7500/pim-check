@@ -107,11 +107,6 @@ class ProcessCheck(BaseCheck):
             if proc in data["missing"]:
                 issues.append(f"{proc} is not running")
 
-        # 판정에 쓰는 CPU 를 읽지 못했으면 정상 여부를 알 수 없으므로 실패로 본다
-        for proc in ("BG_Check_for_pim", "gstApp"):
-            if proc in data.get("cpu_errors", {}):
-                issues.append(f"{proc} CPU unavailable: {data['cpu_errors'][proc]}")
-
         # BG_Check_for_pim CPU 상한 확인
         bg_cpu = data["cpu"].get("BG_Check_for_pim")
         if bg_cpu is not None and bg_cpu > bg_check_max:
@@ -125,6 +120,14 @@ class ProcessCheck(BaseCheck):
             issues.append(
                 f"gstApp CPU {gst_cpu}% out of range [{gst_min}, {gst_max}]"
             )
+
+        # 판정에 쓰는 CPU 를 읽지 못했으면 정상 여부를 알 수 없으므로 실패로 본다.
+        # 이 사유는 재시도 대상이라(verify_retry) 다른 문제와 함께 적으면 실제 위반까지
+        # 재시도로 지워진다 — 그때는 적지 않고 data["cpu_errors"] 에만 남긴다.
+        if not issues:
+            for proc in ("BG_Check_for_pim", "gstApp"):
+                if proc in data.get("cpu_errors", {}):
+                    issues.append(f"{proc} CPU unavailable: {data['cpu_errors'][proc]}")
 
         if issues:
             return (False, "; ".join(issues))

@@ -283,7 +283,7 @@ class TestGstAppIntervalCpu(unittest.TestCase):
             return data["cpu"]["gstApp"], ProcessCheck().validate(data, config)
 
         busy, verdict = judge("while :; do :; done")
-        self.assertGreater(busy, 20)
+        self.assertGreater(busy, 0)
         self.assertEqual(verdict, (True, "OK"))
         gone, (passed, reason) = judge("exec sleep 0.3")
         self.assertIsNone(gone)

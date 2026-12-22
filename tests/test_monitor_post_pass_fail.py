@@ -20,6 +20,7 @@ import pytest
 from checks.custom import CustomCommandCheck
 from checks.process import ProcessCheck
 from engine import Engine
+from tests.proc_sample import gst_sample
 from verify_retry import run_verify_with_retry
 
 
@@ -46,11 +47,13 @@ def _snap(ch0: str = "OK", ch1: str = "OK", temp: int | None = None) -> list:
     return [_thermal(temp), _custom(ch0, ch1)]
 
 
-def _process(cpu: str | None = "0.3") -> dict:
-    """process 결과 — ps 출력으로 실제 collect·validate 를 거쳐 reason 을 만든다."""
-    config = {"processes": {"required": ["BG_Check_for_pim"]}}
+def _process(cpu: str | None = "0.3", gst: str | None = gst_sample(10)) -> dict:
+    """process 결과 — BG_Check 의 ps 출력과 gstApp 표본으로 실제 collect·validate 를 거친다."""
+    config = {"processes": {"required": ["gstApp", "BG_Check_for_pim"]}}
     ssh = MagicMock()
-    ssh.run.side_effect = lambda cmd: "102" if cmd.startswith("pgrep") else cpu
+    ssh.run.side_effect = lambda cmd: (
+        ("101" if "gstApp" in cmd else "102") if cmd.startswith("pgrep")
+        else gst if "/proc/101/stat" in cmd else cpu)
     data = ProcessCheck().collect(ssh, config)
     passed, reason = ProcessCheck().validate(data, config)
     return {"name": "process", "passed": passed, "reason": reason, "data": data}
@@ -186,6 +189,22 @@ def test_post_pass_cpu_over_limit_is_still_pinned():
         [[_process(), _custom()]],
     )
     assert "CPU 9.0% > max 3.0%" in _failed(results)["process"]["reason"]
+
+
+@pytest.mark.parametrize("monitor_ok_first", [True, False])
+@pytest.mark.parametrize("cpu,gst,violation,unread", [
+    ("9.0", None, "BG_Check_for_pim CPU 9.0% > max 3.0%", "gstApp"),
+    (None, gst_sample(250), "gstApp CPU 250.0% out of range", "BG_Check_for_pim"),
+])
+def test_measured_violation_is_not_erased_by_unreadable_cpu(
+        cpu, gst, violation, unread, monitor_ok_first):
+    """한 프로세스를 못 읽어도, 같은 표본에서 실제로 잰 위반은 retry 통과로 지워지지 않는다."""
+    bad = _process(cpu, gst)
+    before = [[_process()]] if monitor_ok_first else []
+    results, _calls = _run(before + [[bad]], [[_process()], [_process()]])
+    failed = _failed(results)["process"]
+    assert violation in failed["reason"]
+    assert unread in failed["data"]["cpu_errors"]  # 못 읽은 사실은 결과 데이터에 남는다
 
 
 # ── 기존 동작 보존 ─────────────────────────────────────────────────
