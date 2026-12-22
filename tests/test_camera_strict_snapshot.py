@@ -94,7 +94,7 @@ def test_both_config_snapshots_finish_before_any_mutation():
 def test_strict_backup_failure_is_reported_not_silently_returned_false():
     mgr = manager()
     mgr.backup.return_value = False
-    with pytest.raises(RuntimeError, match="strict camera edgeconf backup failed"):
+    with pytest.raises(RuntimeError, match="edgeconf backup failed"):
         mgr.run_setup({
             "require_snapshot": True,
             "edgeconf_changes": {".VHL_CAM.fps": 15},

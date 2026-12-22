@@ -54,6 +54,17 @@ JSON 원본을 확인한다. 호스트에 시험 전 스냅샷이 있으면 백�
 호스트 스냅샷이 없으면 검증 가능한 보드 백업으로의 복원만 확인할 수 있다.
 이 경우 시험 시작 전 원본과 같은지는 별도 증거 없이 보증하지 않는다.
 
+복원 뒤 재부팅했으면 대상 파일을 한 번 더 읽어 복원한 내용과 JSON 값이 같은지 확인한다.
+부팅할 때 `config_guard.sh`가 깨진 파일을 시험 설정이 담긴 백업으로 되돌릴 수 있기
+때문이다. 다르거나 읽지 못하면 같은 복원 예외가 된다. 보드의 `init.py`가 부팅할 때
+서식을 다시 쓰므로 여기서는 바이트를 비교하지 않는다. `init.py`는 장치 ID, 버전, 센서 등
+일부 항목의 값도 채우므로, 원본에서 그 값이 보드와 달랐다면 복원 예외로 나올 수 있다.
+
+### 케이스 설정 적용 확인
+
+setup은 설정을 쓴 직후와 재부팅 뒤에 케이스가 지정한 값을 다시 읽는다. 하나라도 다르거나
+읽지 못하면 setup 실패이며 검사를 실행하지 않는다. 검사 도중에 바뀐 값은 확인하지 않는다.
+
 ### Plan의 최종 캠페인 복원
 
 장애 해제에 실패해 Plan을 중단하거나 장애 케이스 도중에 중단 신호를 받아도, 앞 케이스가
@@ -121,8 +132,9 @@ CLI는 복구 미확인에 종료 코드 4를 사용하고, 웹·스트리밍은
 `recovery_unverified: true`를 표면화한다. 병렬 실행도 복구 미확인에
 `status: ERROR`와 `recovery_unverified: true`를 기록한다.
 설정 실패 후 정리를 완료했더라도 실패한 케이스를 PASS로 바꾸지 않는다.
-카메라 설정을 바꾼 뒤 ORD/VCM 설정 백업이 실패하면 `run_setup`은 예외를 낸다.
-변경 없음으로 돌려주면 이미 바뀐 카메라 설정이 복원되지 않기 때문이다.
+카메라 설정이나 ORD/VCM 설정의 백업이 실패하면 `run_setup`은 예외를 낸다.
+변경 없음으로 돌려주면 이전 설정으로 검사가 이어지고, 먼저 바꾼 다른 파일은
+복원되지 않기 때문이다.
 병렬 실행의 예외 경로는 `finally`에서 정리를 다시 실행하지 않는다.
 
 ## 프로세스 재시작 스모크
@@ -179,6 +191,7 @@ tests/test_cases_recording_window_anchor.py,
 tests/test_cases_vcm_recording_state.py,
 tests/test_cases_ord_vcm_integration.py,
 tests/test_plan_campaign_restore_outcome.py,
+tests/test_setup_config_persistence.py,
 tests/test_setup_snapshot.py에 있다. tests/test_web.py의 페이지 스크립트 시험에는 node가 필요하며,
 node가 없으면 건너뛴다.
 

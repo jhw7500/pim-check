@@ -23,6 +23,9 @@ from setup import EDGECONF_PATH, ORD_VCM_PATH, SetupManager
 from viewer_state import ViewerState
 
 
+BASELINE = "eyJzdGF0ZSI6ImJhc2VsaW5lIn0="
+
+
 @pytest.fixture
 def campaign(tmp_path):
     profiles = tmp_path / "profiles"
@@ -61,7 +64,8 @@ def campaign(tmp_path):
     def ssh_factory(*args):
         ssh = MagicMock()
         ssh.check_connectivity.return_value = True
-        ssh.run.return_value = "OK"
+        ssh.run.side_effect = lambda command, **kwargs: (
+            BASELINE if command.startswith("base64 ") else "OK")
         sessions.append(ssh)
         return ssh
 
@@ -72,7 +76,7 @@ def campaign(tmp_path):
             if failures["stage"] == "uncertain":
                 mgr._recovery_outcome_uncertain = True
                 raise RuntimeError("camera13 result cannot be verified")
-            mgr._config_snapshots[EDGECONF_PATH] = "eyJzdGF0ZSI6ImJhc2VsaW5lIn0="
+            mgr._config_snapshots[EDGECONF_PATH] = BASELINE
             return True
 
         def reset(*args, **kwargs):
@@ -250,7 +254,7 @@ def _run_on_fake_board(tmp_path, *, ord_differs, fault):
     SetupManager is replaced, so the final file contents show what was restored.
     ORD/VCM has no board backup unless a case wrote it.
     """
-    original = {EDGECONF_PATH: "original", ORD_VCM_PATH: "original"}
+    original = {EDGECONF_PATH: BASELINE, ORD_VCM_PATH: BASELINE}
     board = dict(original)
     resets = []
     (tmp_path / "cases").mkdir()
@@ -275,6 +279,12 @@ def _run_on_fake_board(tmp_path, *, ord_differs, fault):
 
         def run(command, **kwargs):
             sent.append(command)
+            path = EDGECONF_PATH if EDGECONF_PATH in command else ORD_VCM_PATH
+            if command.startswith("base64 "):       # read-back after the restore reboot
+                return board[path]
+            if command.startswith("jq -c "):        # read-back after the setup reboot
+                matches = board[path] == "case" or (path == ORD_VCM_PATH and not ord_differs)
+                return '["1"]' if matches else '["null"]'
             return {"check": "FAIL"}.get(command, "")
 
         ssh.run.side_effect = run

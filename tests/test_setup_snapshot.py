@@ -351,6 +351,7 @@ def test_verified_backup_restore_allows_reset(had_snapshot):
         mgr._config_snapshots[EDGECONF_PATH] = ORIGINAL_CONFIG_B64
     responses = (["FAIL"] if had_snapshot else []) + [
         ORIGINAL_CONFIG_B64, "eyJhIjog\nMX0=\n",
+        ORIGINAL_CONFIG_B64,                    # read-back after the reboot
     ]
     mgr.ssh.run.side_effect = responses
 
@@ -412,7 +413,10 @@ BOTH_CHANGED = {"edgeconf_changes": {".a": 2}, "ord_vcm_changes": {".b": 2},
 
 
 def _mgr_after_setup(*, edge_differs=True, ord_differs=True):
-    """Run the real run_setup with only the file access replaced."""
+    """Run the real run_setup with only the file access replaced.
+
+    The read-backs after a reboot are covered by test_setup_config_persistence.py.
+    """
     mgr = _mgr()
     mgr._local0_log = MagicMock()
     mgr.reset_and_wait = MagicMock()
@@ -420,6 +424,8 @@ def _mgr_after_setup(*, edge_differs=True, ord_differs=True):
     mgr.check_current = lambda changes, path=EDGECONF_PATH: not differs[path]
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock()
+    mgr._verify_changes = MagicMock()
+    mgr._verify_restored = MagicMock()
     mgr.ssh.run.return_value = ORIGINAL_CONFIG_B64
     assert mgr.run_setup(BOTH_CHANGED) is True
     mgr.reset_and_wait.reset_mock()

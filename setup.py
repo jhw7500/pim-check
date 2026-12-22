@@ -632,9 +632,8 @@ class SetupManager:
         if not changes:
             return
         tmp_path = "/tmp/_conf_tmp.json"
-        items = list(changes.items())
         args, assigns = [], []
-        for idx, (jq_path, value) in enumerate(items):
+        for idx, (jq_path, value) in enumerate(changes.items()):
             if isinstance(value, (bool, int, float, list, dict)):
                 args.append(f"--argjson v{idx} {shlex.quote(json.dumps(value))}")
             else:
@@ -644,7 +643,13 @@ class SetupManager:
             f"jq {' '.join(args)} {shlex.quote(' | '.join(assigns))} {conf_path} "
             f"> {tmp_path} && mv {tmp_path} {conf_path}"
         )
-        # Read-back verify: 경로마다 tojson 한 값을 한 번에 읽어 기대값과 비교
+        self._verify_changes(changes, conf_path, "apply")
+
+    def _verify_changes(self, changes: dict, conf_path: str, when: str) -> None:
+        """설정 파일의 현재 값이 changes 와 같은지 한 번에 읽어 대조한다. 다르면 RuntimeError."""
+        if not changes:
+            return
+        items = list(changes.items())
         expr = "[" + ", ".join(f"({jq_path} | tojson)" for jq_path, _ in items) + "]"
         out = self._setup_run(f"jq -c {shlex.quote(expr)} {conf_path}")
         try:
@@ -653,11 +658,11 @@ class SetupManager:
             actuals = None
         if not isinstance(actuals, list) or len(actuals) != len(items):
             raise RuntimeError(
-                f"conf apply verify FAILED [{conf_path}]: read-back unavailable ({out!r})")
+                f"conf {when} verify FAILED [{conf_path}]: read-back unavailable ({out!r})")
         for (jq_path, value), raw in zip(items, actuals):
             if not self._json_value_matches(raw, value):
                 raise RuntimeError(
-                    f"conf apply verify FAILED [{conf_path}]: {jq_path} expected {value!r} got {raw!r}"
+                    f"conf {when} verify FAILED [{conf_path}]: {jq_path} expected {value!r} got {raw!r}"
                 )
 
     @staticmethod
@@ -673,8 +678,11 @@ class SetupManager:
             return isinstance(actual, (int, float)) and float(actual) == float(expected)
         return actual == expected
 
-    def restore(self, conf_path: str = EDGECONF_PATH) -> None:
-        """백업 원본과 복원 후 실제 바이트를 확인하고 실패를 호출자에게 전달한다."""
+    def restore(self, conf_path: str = EDGECONF_PATH) -> str:
+        """백업 원본과 복원 후 실제 바이트를 확인하고 실패를 호출자에게 전달한다.
+
+        복원한 내용(base64)을 돌려준다.
+        """
         backup_path = shlex.quote(self._backup_path(conf_path))
         target_path = shlex.quote(conf_path)
         payload = self._setup_run(f"base64 -w0 {backup_path} 2>/dev/null")
@@ -697,6 +705,34 @@ class SetupManager:
         if restored != compact:
             raise RuntimeError(
                 f"conf restore verify FAILED [{conf_path}]: restored bytes do not match backup")
+        return compact
+
+    @staticmethod
+    def _decode_config(payload: str | None):
+        """base64 설정 내용을 JSON 값으로 푼다. 비었거나 깨졌으면 None."""
+        try:
+            return json.loads(base64.b64decode(re.sub(r"\s+", "", payload or ""), validate=True))
+        except ValueError:
+            return None
+
+    def _verify_restored(self, restored: dict[str, str | None]) -> None:
+        """복원한 설정이 재부팅 뒤에도 그대로인지 JSON 값으로 대조한다 (pim-check#208).
+
+        config_guard 는 부팅 때 깨진 설정을 `.bak` 으로 되돌리는데, 그 `.bak` 은 앞선
+        부팅에서 케이스 설정으로 갱신됐을 수 있다. 그러면 복원에 성공하고도 원본이 아니다.
+        바이트로 비교하지 않는 이유: 보드의 init.py power_on 이 부팅 때 서식을 다시 쓴다.
+        """
+        lost = []
+        for conf_path, payload in restored.items():
+            current = self._decode_config(
+                self._setup_run(f"base64 -w0 {shlex.quote(conf_path)} 2>/dev/null"))
+            if current is None or current != self._decode_config(payload):
+                lost.append(conf_path)
+        if lost:
+            self._local0_log(f"teardown RESTORE LOST — {', '.join(lost)}")
+            raise RuntimeError(
+                f"conf restore verify FAILED [{', '.join(lost)}]: "
+                "file differs from the restored content after the reboot")
 
     def _ping(self, ip: str, count: int = 1, timeout: int = 2) -> bool:
         """ICMP ping. True if reachable."""
@@ -1438,9 +1474,8 @@ class SetupManager:
             if not self.backup(EDGECONF_PATH):
                 print("ERROR: Failed to backup edgeconf — aborting setup")
                 self._local0_log("setup ABORT — edgeconf backup failed")
-                if require_snapshot:
-                    raise RuntimeError("strict camera edgeconf backup failed")
-                return False
+                # False("변경 없음")를 돌려주면 호출자가 이전 설정으로 검사를 이어 간다 (#208)
+                raise RuntimeError("edgeconf backup failed; case settings were not applied")
             self._setup_mutation_attempted = True
             self._changed_conf_paths.add(EDGECONF_PATH)
             self.apply_changes(edge_changes, EDGECONF_PATH)
@@ -1452,13 +1487,8 @@ class SetupManager:
             if not self.backup(ORD_VCM_PATH):
                 print("ERROR: Failed to backup ord_vcm_conf — aborting setup")
                 self._local0_log("setup ABORT — ord_vcm backup failed")
-                if require_snapshot:
-                    raise RuntimeError("strict camera ord_vcm backup failed")
-                if self._setup_mutation_attempted:
-                    # edgeconf 는 이미 바뀌었다. False("변경 없음")를 돌려주면
-                    # 호출자가 복원을 건너뛰고 결과에도 남지 않는다.
-                    raise RuntimeError("ord_vcm backup failed after edgeconf was changed")
-                return False
+                # edgeconf 를 이미 바꿨으면 호출자가 _setup_mutation_attempted 를 보고 복원한다
+                raise RuntimeError("ord_vcm backup failed; case settings were not applied")
             self._setup_mutation_attempted = True
             self._changed_conf_paths.add(ORD_VCM_PATH)
             self.apply_changes(ord_changes, ORD_VCM_PATH)
@@ -1477,6 +1507,9 @@ class SetupManager:
                    if setup_config.get("require_hard_reset")
                    and reset_mode == "camera_hard" else {}),
             )
+            # 부팅 때 config_guard 가 설정을 되돌렸으면 케이스 설정이 아닌 보드를 검사하게 된다 (#208)
+            self._verify_changes(edge_changes, EDGECONF_PATH, "post-reset")
+            self._verify_changes(ord_changes, ORD_VCM_PATH, "post-reset")
             self._local0_log(f"setup DONE — back online + stabilize {stabilize_sec}s passed")
 
         # inject_command: reboot/stabilize 후 fault 주입 (실제 검증 직전)
@@ -1499,8 +1532,8 @@ class SetupManager:
         print(f"WARNING: Failed to snapshot {conf_path} — teardown restore unavailable")
         self._local0_log(f"setup SNAPSHOT FAILED — {conf_path} (no teardown restore)")
 
-    def _restore_conf(self, conf_path: str) -> None:
-        """호스트 스냅샷으로 복원하고, 불가하면 보드 .bak 로 폴백한다.
+    def _restore_conf(self, conf_path: str) -> str | None:
+        """호스트 스냅샷으로 복원하고, 불가하면 보드 .bak 로 폴백한다. 복원한 내용을 돌려준다.
 
         스냅샷 복원 실패와 스냅샷 부재를 로그에서 구분한다. restore()는 백업을
         검증하고 실제 복원 결과를 대조한다. 원본 스냅샷이 있으면 그와 다른
@@ -1509,7 +1542,7 @@ class SetupManager:
         had_snapshot = conf_path in self._config_snapshots
         if self.restore_from_snapshot(conf_path):
             self._local0_log(f"teardown RESTORE via host snapshot — {conf_path}")
-            return
+            return self.get_snapshot_payload(conf_path)
         if had_snapshot:
             print(f"WARNING: snapshot restore failed for {conf_path} — "
                   f"verifying board .bak against the original snapshot")
@@ -1518,7 +1551,7 @@ class SetupManager:
         else:
             self._local0_log(
                 f"teardown RESTORE via board .bak (no snapshot) — {conf_path}")
-        self.restore(conf_path)
+        return self.restore(conf_path)
 
     def adopt_snapshots(self, snapshots: dict, changed_paths=()) -> None:
         """다른 매니저가 찍은 복원 원본을 물려받는다.
@@ -1635,10 +1668,11 @@ class SetupManager:
         # 덮어쓸 수 있다 (pim-check#65). .bak 폴백도 원본/복원 결과 검증을
         # 통과해야 하며, 실패하면 아래 reset/reboot까지 진행하지 않는다.
         # 한 파일이 실패해도 나머지는 복원한다.
+        restored: dict[str, str | None] = {}
         restore_errors: dict[str, Exception] = {}
         for path in paths:
             try:
-                self._restore_conf(path)
+                restored[path] = self._restore_conf(path)
             except Exception as exc:
                 restore_errors[path] = exc
         if restore_errors:
@@ -1662,6 +1696,7 @@ class SetupManager:
                     ord_changed=bool(ord_changes),
                     source_changed=bool(edge_changes),
                 )
+                self._verify_restored(restored)
             except Exception as exc:
                 if recovery_error is None:
                     raise
