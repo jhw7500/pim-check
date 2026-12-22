@@ -64,3 +64,4 @@ teardown:
     - "sleep 2"
     - "mountpoint -q /mnt/sd_cam && echo 'SD remounted OK' || echo 'remount FAILED'"
     - "ls /mnt/sd_cam | head -3"
+  recovery_verify_command: "mountpoint -q /mnt/sd_cam && echo OK || echo FAIL"

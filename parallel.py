@@ -78,20 +78,36 @@ def run_on_target(
     setup_config = profile.get("setup")
     setup_mgr = SetupManager(ssh)
     setup_changed = False
+    setup_cleanup_handled = False
+    results: list = []
+    collected = total_samples = 0
+    execution_error: Exception | None = None
 
     try:
         if setup_config:
             try:
                 setup_changed = setup_mgr.run_setup(setup_config)
-            except TimeoutError:
-                return {
-                    "host": h,
-                    "case": case_name,
-                    "status": "SETUP_FAILED",
-                    "results": [],
-                    "collected": 0,
-                    "total": 0,
+            except Exception as exc:
+                # The setup-exception branch fully owns cleanup. Without
+                # this marker the outer finally can submit a second action.
+                setup_cleanup_handled = True
+                result = {
+                    "host": h, "case": case_name, "status": "SETUP_FAILED",
+                    "error": f"Setup failed: {exc}", "results": [],
+                    "collected": 0, "total": 0,
                 }
+                if getattr(setup_mgr, "_recovery_outcome_uncertain", False) is True:
+                    result.update(status="ERROR", recovery_unverified=True,
+                                  error=f"FAULT_RECOVERY_UNVERIFIED after setup: {exc}")
+                    return result
+                if getattr(setup_mgr, "_setup_mutation_attempted", None) is False:
+                    return result
+                try:
+                    setup_mgr.run_teardown(setup_config, profile.get("teardown") or {})
+                except Exception as cleanup_exc:
+                    result.update(status="ERROR", recovery_unverified=True,
+                                  error=f"FAULT_RECOVERY_UNVERIFIED: {cleanup_exc}")
+                return result
 
         engine = Engine(ssh, profile)
         if effective_duration <= 0:
@@ -122,15 +138,33 @@ def run_on_target(
             "collected": collected,
             "total": total_samples,
         }
+    except Exception as exc:
+        execution_error = exc
+        raise
     finally:
         # 복원은 setup 이 바꿨을 때만, 복구는 정의되면 항상 (pim-check#75 리뷰)
         teardown_config = profile.get("teardown") or {}
-        if (setup_config and setup_changed) or teardown_config.get("recovery_command"):
+        if (not setup_cleanup_handled
+                and ((setup_config and setup_changed)
+                     or teardown_config.get("recovery_command"))):
             try:
                 setup_mgr.run_teardown(
                     setup_config if setup_changed else {}, teardown_config)
-            except TimeoutError:
-                pass
+            except Exception as exc:
+                # A verified check PASS is not a valid overall PASS when
+                # teardown did not prove recovery of the board.
+                error = f"FAULT_RECOVERY_UNVERIFIED: {exc}"
+                if execution_error is not None:
+                    error += f"; execution failed: {execution_error}"
+                return {
+                    "host": h, "case": case_name, "status": "ERROR",
+                    "recovery_unverified": True,
+                    "error": error,
+                    "results": [*results, {
+                        "name": "teardown_recovery", "passed": False,
+                        "reason": str(exc), "data": {}, "duration_ms": 0}],
+                    "collected": collected, "total": total_samples,
+                }
 
 
 def run_parallel(
@@ -188,7 +222,8 @@ def format_parallel_results(results: list[dict]) -> str:
         elif status == "SETUP_FAILED":
             lines.append(f"[X] {host} ({case}): SETUP FAILED")
         elif status.startswith("ERROR"):
-            lines.append(f"[X] {host} ({case}): {status}")
+            reason = f" - {r['error']}" if r.get("error") else ""
+            lines.append(f"[X] {host} ({case}): {status}{reason}")
         else:
             checks = r.get("results", [])
             passed = sum(1 for c in checks if c["passed"])

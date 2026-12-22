@@ -37,6 +37,7 @@ _auto_state = {
     "case": None,
     "host": "192.168.0.5",
     "thread": None,
+    "stop_reason": None,
 }
 
 # 실행 중인 테스트 상태
@@ -86,9 +87,31 @@ def _run_test(case_name: str | None, host: str, user: str = "root",
         if setup_config:
             try:
                 setup_changed = setup_mgr.run_setup(setup_config)
-            except TimeoutError as e:
-                return {"status": "ERROR", "message": f"Setup failed: {e}"}
+            except Exception as e:
+                # An unverified camera13 reset must not be followed by a
+                # competing cleanup, even when a recovery_command is present.
+                if getattr(setup_mgr, "_recovery_outcome_uncertain", False) is True:
+                    return {"status": "ERROR", "recovery_unverified": True,
+                            "case": case_name, "host": h,
+                            "message": f"FAULT_RECOVERY_UNVERIFIED after setup: {e}"}
+                # Rejecting a pre-mutation acceptance/validation request
+                # must not restore a stale board backup or initiate a reset.
+                if getattr(setup_mgr, "_setup_mutation_attempted", None) is False:
+                    return {"status": "ERROR", "case": case_name, "host": h,
+                            "message": f"Setup failed before mutation: {e}"}
+                # Either config application or fault injection may be partial.
+                # Restore both files when needed, not just recovery_command.
+                try:
+                    setup_mgr.run_teardown(setup_config, profile.get("teardown") or {})
+                except Exception as cleanup_error:
+                    return {"status": "ERROR", "recovery_unverified": True,
+                            "case": case_name, "host": h, "message":
+                            f"FAULT_RECOVERY_UNVERIFIED after setup failure: {cleanup_error}"}
+                return {"status": "ERROR", "case": case_name, "host": h,
+                        "message": f"Setup failed: {e}"}
 
+        results = []
+        collected = total = passed = 0
         try:
             engine = Engine(ssh, profile)
             effective_duration = profile["monitor"].get("duration_sec", 0)
@@ -107,16 +130,13 @@ def _run_test(case_name: str | None, host: str, user: str = "root",
                             if r["name"] == ki["check"] and ki["reason_contains"] in r.get("reason", ""):
                                 r["known_issue"] = ki["label"]
 
-            # 히스토리에 저장
-            append_result(results, case_name, h, collected, total, REPORTS_DIR)
-            save_dashboard(REPORTS_DIR)
-
+            # 히스토리 저장은 teardown 이후로 미룬다: 실패를 PASS로 기록 금지.
             passed = sum(1 for r in results if r["passed"])
             real_fails = [r for r in results if not r["passed"] and "known_issue" not in r]
             status = "PASS" if not real_fails and not any("known_issue" in r for r in results) else \
                      "WARN" if not real_fails else "FAIL"
 
-            return {
+            outcome = {
                 "status": status,
                 "case": case_name,
                 "host": h,
@@ -132,6 +152,14 @@ def _run_test(case_name: str | None, host: str, user: str = "root",
                     for r in results
                 ],
             }
+        except Exception as exc:
+            reason = f"Execution failed: {exc}"
+            results.append({"name": "execution", "passed": False,
+                            "reason": reason, "data": {}, "duration_ms": 0})
+            outcome = {"status": "ERROR", "case": case_name, "host": h,
+                       "message": reason, "passed": passed, "total": len(results),
+                       "checks": [{"name": row["name"], "passed": row["passed"],
+                                   "reason": row.get("reason", "")} for row in results]}
         finally:
             # 복원은 setup 이 바꿨을 때만, 복구는 정의되면 항상 (pim-check#75 리뷰)
             teardown_config = profile.get("teardown") or {}
@@ -139,8 +167,26 @@ def _run_test(case_name: str | None, host: str, user: str = "root",
                 try:
                     setup_mgr.run_teardown(
                         setup_config if setup_changed else {}, teardown_config)
-                except TimeoutError:
-                    pass
+                except Exception as exc:
+                    reason = f"FAULT_RECOVERY_UNVERIFIED: {exc}"
+                    results.append({"name": "teardown_recovery", "passed": False,
+                                    "reason": reason, "data": {}, "duration_ms": 0})
+                    outcome = {"status": "ERROR", "case": case_name, "host": h,
+                               "recovery_unverified": True, "message": reason, "passed": passed,
+                               "total": len(results),
+                               "checks": [{"name": row["name"],
+                                           "passed": row["passed"],
+                                           "reason": row.get("reason", "")}
+                                          for row in results]}
+        try:
+            append_result(results, case_name, h, collected, total, REPORTS_DIR)
+            save_dashboard(REPORTS_DIR)
+        except Exception as exc:
+            if not outcome.get("recovery_unverified"):
+                raise
+            # Reporting must not hide the stop signal from a same-target runner.
+            outcome["message"] += f"; report persistence failed: {exc}"
+        return outcome
     finally:
         _run_state["active"] = False
 
@@ -174,13 +220,20 @@ def _auto_runner():
                 if not _auto_state["running"]:
                     break
                 try:
-                    _run_test(case, host)
+                    outcome = _run_test(case, host)
+                    if outcome.get("recovery_unverified"):
+                        _auto_state["stop_reason"] = outcome.get("message")
+                        _auto_state["running"] = False
+                        break
                 except Exception:
                     pass
         else:
             # 단일 케이스 반복
             try:
-                _run_test(_auto_state["case"], host)
+                outcome = _run_test(_auto_state["case"], host)
+                if outcome.get("recovery_unverified"):
+                    _auto_state["stop_reason"] = outcome.get("message")
+                    _auto_state["running"] = False
             except Exception:
                 pass
 
@@ -491,6 +544,9 @@ function runLiveSelected() {{
   log.style.display = 'block';
   log.innerHTML = '<div style="color:#60a5fa">Running ' + cases.length + ' cases sequentially...</div>';
   let idx = 0;
+  function stopQueue(why) {{
+    log.innerHTML += '<div style="color:#ef4444;font-weight:bold;margin-top:8px">Stopped: ' + why + '. ' + (cases.length - idx - 1) + ' cases not started</div>';
+  }}
   function runNext() {{
     if (idx >= cases.length) {{
       log.innerHTML += '<div style="color:#22c55e;font-weight:bold;margin-top:8px">All ' + cases.length + ' cases complete</div>';
@@ -501,9 +557,10 @@ function runLiveSelected() {{
     log.innerHTML += '<div style="color:#60a5fa;margin-top:6px">--- ' + c + ' ---</div>';
     const es = new EventSource('/api/stream?case=' + c + '&host=' + host);
     es.addEventListener('check_result', e => {{ const d = JSON.parse(e.data); const col = d.passed ? '#22c55e' : d.known_issue ? '#fbbf24' : '#ef4444'; log.innerHTML += '<div style="color:' + col + '">  ' + (d.passed?'PASS':'FAIL') + ' ' + d.check + ' (' + d.duration_ms + 'ms)</div>'; log.scrollTop = log.scrollHeight; }});
-    es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const col = d.status === 'PASS' ? '#22c55e' : '#ef4444'; log.innerHTML += '<div style="color:' + col + '">  Result: ' + d.status + ' (' + d.passed + '/' + d.total + ')</div>'; es.close(); idx++; runNext(); }});
+    es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const col = d.status === 'PASS' ? '#22c55e' : '#ef4444'; log.innerHTML += '<div style="color:' + col + '">  Result: ' + d.status + ' (' + d.passed + '/' + d.total + ')</div>'; es.close(); if (d.recovery_unverified) {{ stopQueue('board recovery unverified'); return; }} idx++; runNext(); }});
     es.addEventListener('error', e => {{ try {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#ef4444">  ERROR: ' + d.message + '</div>'; }} catch(ex) {{}} }});
-    es.onerror = () => {{ es.close(); idx++; runNext(); }};
+    // 서버가 보낸 error 이벤트에는 data 가 있고, 그 뒤에 정리와 done 이 이어진다.
+    es.onerror = e => {{ if (e.data !== undefined) return; es.close(); stopQueue('connection lost, board state unknown'); }};
   }}
   runNext();
 }}
@@ -554,7 +611,7 @@ function runLive() {{
   es.addEventListener('warning', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#fbbf24">WARNING: ' + d.message + '</div>'; }});
   es.addEventListener('error', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#ef4444">ERROR: ' + d.message + '</div>'; }});
   es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const c = d.status === 'PASS' ? '#22c55e' : d.status === 'WARN' ? '#fbbf24' : '#ef4444'; log.innerHTML += '<div style="color:' + c + ';font-weight:bold;margin-top:8px">' + d.message + '</div>'; es.close(); setTimeout(() => location.reload(), 3000); }});
-  es.onerror = () => {{ log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
+  es.onerror = e => {{ if (e.data !== undefined) return; log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
   setInterval(() => {{ log.scrollTop = log.scrollHeight; }}, 500);
 }}
 
@@ -775,7 +832,7 @@ def _build_case_detail_html(case_name: str) -> str:
     es.addEventListener('warning', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#fbbf24">WARNING: ' + d.message + '</div>'; }});
     es.addEventListener('error', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#ef4444">ERROR: ' + d.message + '</div>'; }});
     es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const c = d.status === 'PASS' ? '#22c55e' : d.status === 'WARN' ? '#fbbf24' : '#ef4444'; log.innerHTML += '<div style="color:' + c + ';font-weight:bold;margin-top:8px">' + d.message + '</div>'; es.close(); setTimeout(() => location.reload(), 3000); }});
-    es.onerror = () => {{ log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
+    es.onerror = e => {{ if (e.data !== undefined) return; log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
     log.scrollTop = log.scrollHeight;
     setInterval(() => {{ log.scrollTop = log.scrollHeight; }}, 500);
   }}
@@ -845,8 +902,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for c in case_list:
                 r = _run_test(c, host, duration=duration_int)
                 results.append(r)
+                if r.get("recovery_unverified"):
+                    break
             self._respond(200, json.dumps({
-                "count": len(case_list),
+                "count": len(results),
+                "requested": len(case_list),
+                "stopped": any(r.get("recovery_unverified") for r in results),
                 "results": results,
             }), "application/json")
 
@@ -857,6 +918,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             mode = params.get("mode", ["single"])[0]  # single or rotate
             tag = params.get("tag", [None])[0]
             _auto_state["running"] = True
+            _auto_state["stop_reason"] = None
             _auto_state["case"] = case
             _auto_state["host"] = host
             _auto_state["interval"] = interval
@@ -877,6 +939,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "auto": _auto_state["running"],
                 "active": _run_state["active"],
                 "case": _run_state["case"],
+                "stop_reason": _auto_state.get("stop_reason"),
             }), "application/json")
 
         elif path == "/api/history":
@@ -912,9 +975,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for c in tagged:
                 r = _run_test(c, host)
                 results.append(r)
+                if r.get("recovery_unverified"):
+                    break
             self._respond(200, json.dumps({
                 "tag": tag,
-                "count": len(tagged),
+                "count": len(results),
+                "requested": len(tagged),
+                "stopped": any(r.get("recovery_unverified") for r in results),
                 "results": results,
             }), "application/json")
 

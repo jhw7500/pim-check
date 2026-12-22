@@ -52,3 +52,4 @@ checks:
 
 teardown:
   recovery_command: "pgrep -x gstApp >/dev/null || { /opt/pim/bin/cam-recoveryctl request gstapp_restart --source pim-check --reason fault_gstapp_crash-cleanup --wait 120 && pgrep -x gstApp >/dev/null; }"
+  recovery_verify_command: "pgrep -x gstApp >/dev/null && rm -f /tmp/pim_fault_gstapp_oldpid && echo OK || echo FAIL"

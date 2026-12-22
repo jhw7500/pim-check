@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from io import BytesIO
 
-from web import DashboardHandler, _build_dashboard_html, _list_cases
+from web import (DashboardHandler, _build_case_detail_html, _build_dashboard_html,
+                 _list_cases)
 
 
 class TestBuildDashboardHtml(unittest.TestCase):
@@ -116,8 +120,10 @@ class TestRunSelectedAPI(unittest.TestCase):
         self.assertEqual(code, 400)
 
     def test_run_selected_returns_count(self):
-        # 실제 타겟 없이 테스트하면 UNREACHABLE/ERROR 반환
-        code, body = self._make_request("/api/run-selected?host=192.168.99.99&cases=720p_2ch")
+        # Route serialization is local-only; never probe a real SSH endpoint.
+        with patch("web._run_test", return_value={
+                "status": "ERROR", "message": "test target offline"}):
+            code, body = self._make_request("/api/run-selected?host=192.168.99.99&cases=720p_2ch")
         self.assertEqual(code, 200)
         data = json.loads(body)
         self.assertEqual(data["count"], 1)
@@ -174,6 +180,101 @@ class TestBasicAuth(unittest.TestCase):
         handler.headers = {"Authorization": f"Basic {encoded}"}
         result = DashboardHandler._check_auth(handler)
         self.assertFalse(result)
+
+
+PAGE_DRIVER = r"""
+const opened = [];
+class EventSource {
+  constructor(url) { this.listeners = {}; this.closed = false; opened.push({ url, es: this }); }
+  addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
+  close() { this.closed = true; }
+  fire(type, data) {
+    if (this.closed) return;
+    const event = data === undefined ? { type } : { type, data: JSON.stringify(data) };
+    for (const handler of this.listeners[type] || []) {
+      try { handler(event); } catch (error) { if (data !== undefined) throw error; }
+    }
+    if (type === 'error' && this.onerror) this.onerror(event);
+  }
+}
+const elements = {};
+const element = id => (elements[id] ||= {
+  id, value: 'board.invalid', innerHTML: '', style: {},
+  parentNode: { appendChild() {} }, addEventListener() {},
+});
+const document = {
+  getElementById: element,
+  createElement: () => element('created'),
+  querySelectorAll: selector => selector === '.case-cb:checked'
+    ? [{ value: 'first' }, { value: 'second' }] : [],
+  addEventListener() {},
+};
+const window = { addEventListener() {} };
+const location = { reload() {} };
+const localStorage = { getItem: () => null, setItem() {} };
+const fetch = () => new Promise(() => {});
+const setTimeout = () => 0;
+const setInterval = () => 0;
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is required to run the page script")
+class TestLiveQueueStops(unittest.TestCase):
+    """페이지의 실시간 실행 스크립트를 그대로 돌려 다음 케이스 시작 여부를 본다."""
+
+    ERROR = ["error", {"message": "Setup failed"}]
+    UNVERIFIED = ["done", {"status": "ERROR", "recovery_unverified": True}]
+    FAILED = ["done", {"status": "ERROR"}]
+    PASSED = ["done", {"status": "PASS", "passed": 1, "total": 1}]
+    LOST = ["error"]
+
+    def _play(self, html, call, events):
+        script = "\n".join(re.findall(r"<script>(.*?)</script>", html, re.S))
+        self.assertIn("EventSource", script)
+        steps = "".join(
+            f"opened[0].es.fire(...{json.dumps(event)}); seen.push(opened.length);\n"
+            for event in events)
+        done = subprocess.run(
+            ["node", "-e", f"{PAGE_DRIVER}\n{script}\n{call};\nconst seen = [];\n{steps}"
+             "console.log(JSON.stringify({seen, closed: opened[0].es.closed,"
+             " log: element('livelog').innerHTML}));"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.splitlines()[-1])
+
+    def _queue(self, *events):
+        return self._play(_build_dashboard_html(), "runLiveSelected()", events)
+
+    def test_next_case_starts_after_a_finished_case(self):
+        self.assertEqual(self._queue(self.PASSED)["seen"], [2])
+
+    def test_error_event_waits_for_the_terminal_done(self):
+        self.assertEqual(self._queue(self.ERROR, self.FAILED)["seen"], [1, 2])
+
+    def test_unverified_recovery_stops_the_queue(self):
+        page = self._queue(self.ERROR, self.UNVERIFIED)
+        self.assertEqual(page["seen"], [1, 1])
+        self.assertTrue(page["closed"])
+        self.assertIn("board recovery unverified. 1 cases not started", page["log"])
+
+    def test_lost_connection_stops_the_queue(self):
+        page = self._queue(self.LOST)
+        self.assertEqual(page["seen"], [1])
+        self.assertTrue(page["closed"])
+        self.assertIn("board state unknown", page["log"])
+
+    def test_single_live_run_keeps_listening_after_an_error_event(self):
+        pages = {
+            "runLive()": _build_dashboard_html(),
+            "runLive('first')": _build_case_detail_html("first"),
+        }
+        for call, html in pages.items():
+            with self.subTest(call=call):
+                page = self._play(html, call, [self.ERROR])
+                self.assertFalse(page["closed"])
+                self.assertNotIn("Connection lost", page["log"])
+                self.assertIn("Connection lost", self._play(html, call, [self.LOST])["log"])
+
 
 
 if __name__ == "__main__":
