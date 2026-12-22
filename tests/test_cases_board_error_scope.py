@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 import tempfile
 
+import pytest
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -31,16 +32,16 @@ NOISE = (
 )
 
 
-def _spec():
+def _spec(*, gating: bool = True):
     profile = yaml.safe_load(PROFILE.read_text())
     rows = [row for row in profile["checks"]["custom_commands"]
-            if LOG_PATH in row["command"]]
-    assert len(rows) == 1, "커널 에러 계수 체크 한 개를 유지해야 한다"
+            if LOG_PATH in row["command"] and ("expected" in row) is gating]
+    assert len(rows) == 1, "커널 에러 계수 체크와 진단 항목을 하나씩 유지해야 한다"
     return rows[0]
 
 
 def _run(source: str | None, *, anchor: str | None = None,
-         uptime: str = BOOT_TIME, boot_id: str = BOOT_ID):
+         uptime: str = BOOT_TIME, boot_id: str = BOOT_ID, gating: bool = True):
     with tempfile.TemporaryDirectory() as d:
         directory = pathlib.Path(d)
         log = directory / "kern.log"
@@ -51,7 +52,7 @@ def _run(source: str | None, *, anchor: str | None = None,
             log.write_text(source)
         if anchor is not None:
             aid.write_text(anchor)
-        command = (_spec()["command"]
+        command = (_spec(gating=gating)["command"]
                    .replace(LOG_PATH, str(log))
                    .replace(ANCHOR_PATH, str(aid))
                    .replace(BOOT_ID_PATH, str(bid))
@@ -65,10 +66,15 @@ def test_boot_fallback_annotates_real_failure_and_does_not_suppress_it():
     r = _run("\n".join([NOISE, *ERRORS]) + "\n")
     assert r.returncode == 0, r.stderr
     output = r.stdout.strip()
-    assert output.startswith("COUNT=4 SCOPE=BOOT_FALLBACK START=" + BOOT_TIME)
-    assert "FIRST=" + ERRORS[0][:180] in output
-    assert "LAST=" + ERRORS[-1][:180] in output
-    assert len(output) < 600
+    assert output == ("COUNT=4 SCOPE=BOOT_FALLBACK START=" + BOOT_TIME
+                      + " FIRST_AT=2026-10-26 08:53:27 LAST_AT=2026-10-26 08:53:29")
+
+
+def test_diagnostic_item_shows_first_and_last_error_lines():
+    r = _run("\n".join([NOISE, *ERRORS]) + "\n", gating=False)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "FIRST=" + ERRORS[0][:180] + " LAST=" + ERRORS[-1][:180]
+    assert _run(NOISE + "\n", gating=False).stdout.strip() == "NONE"
 
 
 def test_current_boot_session_anchor_scopes_only_after_anchor():
@@ -76,6 +82,15 @@ def test_current_boot_session_anchor_scopes_only_after_anchor():
              anchor="2026-10-26 08:53:28\n" + BOOT_ID + "\n")
     assert r.returncode == 0
     assert r.stdout.startswith("COUNT=1 SCOPE=SESSION START=2026-10-26 08:53:28")
+
+
+@pytest.mark.parametrize("anchor", [
+    "2026-10-26 08:52:59", BOOT_TIME, "2026-10-26 08:53:01"])
+def test_reboot_path_anchor_is_labelled_boot_not_session(anchor):
+    """setup.py _write_session_anchor 는 재부팅 경로에서 `uptime -s` 를 앵커로 쓴다."""
+    r = _run("\n".join(ERRORS) + "\n", anchor=anchor + "\n" + BOOT_ID + "\n")
+    assert r.returncode == 0
+    assert r.stdout.startswith(f"COUNT=4 SCOPE=BOOT START={anchor} FIRST_AT=")
 
 
 def test_wrong_boot_anchor_is_explicit_boot_fallback():
@@ -98,6 +113,37 @@ def test_missing_or_empty_kernel_log_fails_closed():
         assert r.stdout.strip() == "NO_SOURCE"
 
 
+def test_log_without_current_boot_lines_fails_closed():
+    old = "2026-10-26 08:40:00.001 kernel[err] max9296.c:1456 write fail\n"
+    undated = "write fail without a timestamp\n"
+    for source in (old, undated, old + undated):
+        for anchor in (None, "2026-10-26 08:54:00\n" + BOOT_ID + "\n"):
+            r = _run(source, anchor=anchor)
+            assert r.returncode == 0
+            assert r.stdout.strip() == "NO_LINES_THIS_BOOT"
+
+
+def test_undated_error_line_is_counted_without_quoting_it():
+    r = _run(ERRORS[0] + "\nrecovering after write fail\n")
+    assert r.returncode == 0
+    assert r.stdout.strip().endswith("FIRST_AT=2026-10-26 08:53:27 LAST_AT=UNDATED")
+    assert r.stdout.startswith("COUNT=2 ")
+
+
+def test_quiet_session_after_boot_lines_is_exact_zero():
+    r = _run("\n".join(ERRORS) + "\n",
+             anchor="2026-10-26 08:54:00\n" + BOOT_ID + "\n")
+    assert r.returncode == 0
+    assert r.stdout.strip() == "0"
+
+
+def test_future_start_time_fails_closed():
+    r = _run("\n".join(ERRORS) + "\n",
+             anchor="2099-01-01 00:00:00\n" + BOOT_ID + "\n")
+    assert r.returncode == 0
+    assert r.stdout.strip() == "INVALID_START_TIME"
+
+
 def test_invalid_boot_wall_clock_fails_closed():
     for uptime in ("", "2026/10/26 08:53:00", "bad-time"):
         r = _run("\n".join(ERRORS) + "\n", uptime=uptime)
@@ -111,7 +157,30 @@ def test_all_errors_counted_but_sample_is_bounded():
     r = _run("\n".join([huge] * 100) + "\n")
     assert r.returncode == 0
     assert r.stdout.startswith("COUNT=100 SCOPE=BOOT_FALLBACK")
-    assert len(r.stdout) < 600
+    assert len(_run("\n".join([huge] * 100) + "\n", gating=False).stdout) < 600
+
+
+@pytest.mark.parametrize("text", [
+    "pim_cam: link recovering after i2c fail", "gstApp is not running: write fail"])
+def test_log_text_cannot_turn_a_real_error_into_not_ready_yet(text):
+    """로그 문구가 실패 사유에 섞이면 verify_retry 가 '준비 중'으로 분류한다."""
+    from checks.custom import CustomCommandCheck
+    from engine import _is_pinnable
+    from verify_retry import is_stabilization_reason
+
+    source = "2026-10-26 08:53:29.001 kernel[err] " + text + "\n"
+    results = [
+        {"name": s["name"], "command": s["command"], "output": _run(source, gating=g).stdout,
+         "expected": s.get("expected"), "expected_min": None, "expected_max": None,
+         "expected_regex": None, "on_fail": s["on_fail"]}
+        for g, s in ((True, _spec()), (False, _spec(gating=False)))]
+    assert text in results[1]["output"]
+    assert text not in results[0]["output"]
+    ok, reason = CustomCommandCheck().validate({"results": results, "skipped": False}, {})
+    assert ok is False
+    assert "COUNT=1" in reason
+    assert not is_stabilization_reason(reason)
+    assert _is_pinnable(reason)
 
 
 def test_invalid_source_and_real_errors_cannot_pass_expected_zero():
@@ -119,7 +188,7 @@ def test_invalid_source_and_real_errors_cannot_pass_expected_zero():
 
     spec = _spec()
     check = CustomCommandCheck()
-    for output in ("NO_SOURCE", "INVALID_START_TIME",
+    for output in ("NO_SOURCE", "INVALID_START_TIME", "NO_LINES_THIS_BOOT",
                    "COUNT=4 SCOPE=BOOT_FALLBACK START=" + BOOT_TIME):
         item = {
             "name": spec["name"], "command": spec["command"],

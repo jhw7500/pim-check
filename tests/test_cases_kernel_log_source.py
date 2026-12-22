@@ -123,21 +123,30 @@ class TestExitConvention:
                                and re.search(r"\|\s*awk\b", cmd) is not None)
             ends_echo_branches = re.search(
                 r"&&\s*echo\s+\S+\s*\|\|\s*echo\s+\S+$", cmd.strip()) is not None
-            # board_error_detect emits '0' on clean evidence and bounded
-            # COUNT/SCOPE/FIRST/LAST on failure. Both explicit missing-source
-            # branches must fail-closed; executable scenarios are covered by
+            # board_error_detect emits '0' on clean evidence and
+            # COUNT/SCOPE/START/FIRST_AT/LAST_AT on failure. Every explicit missing-evidence
+            # branch must fail-closed; executable scenarios are covered by
             # test_cases_board_error_scope (not just this shape check).
             board_error_summary = (
                 fname == "board_error_detect.yaml"
                 and "NO_SOURCE" in cmd
                 and "INVALID_START_TIME" in cmd
+                and "NO_LINES_THIS_BOOT" in cmd
                 and "COUNT=%d SCOPE=%s" in cmd
                 and "if(!n) print 0" in cmd
                 and "| awk -v scope=" in cmd
                 and cmd.rstrip().endswith("fi")
             )
+            # Its diagnostic item: awk reads a pipe, so END always runs, and
+            # both END branches print (NONE or FIRST/LAST).
+            board_error_lines = (
+                fname == "board_error_detect.yaml"
+                and re.search(
+                    r"\|\s*awk '[^']*END \{if\(!n\) print \"NONE\"; "
+                    r"else printf [^']*\}'$", cmd.strip()) is not None
+            )
             if not (ends_wc or awk_reaches_end or ends_echo_branches
-                    or board_error_summary):
+                    or board_error_summary or board_error_lines):
                 bad.append(f"{fname}: {name}")
         assert not bad, "exit 규약을 충족하지 않는 명령:\n" + "\n".join(bad)
 

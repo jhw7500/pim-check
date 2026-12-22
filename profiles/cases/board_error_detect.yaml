@@ -44,23 +44,43 @@ checks:
 
     #   있다(#73 후속). 앵커가 없으면 부팅 시각 폴백이라 잡힌다.
 
-    # 출력이 정확히 0 일 때만 통과한다. NO_SOURCE 는 로그가 없거나 빈 파일,
-    #   INVALID_START_TIME 은 시작 시각을 해석하지 못한 경우로 둘 다 실패다.
+    # 출력이 정확히 0 일 때만 통과한다. 아래는 모두 근거가 없다는 뜻이라 실패다.
+    #   NO_SOURCE: 로그가 없거나 빈 파일. INVALID_START_TIME: 시작 시각을 해석하지
+    #   못하거나 미래다. NO_LINES_THIS_BOOT: 이번 부팅의 줄이 없거나 읽지 못했다.
     #   로그가 회전되면 회전 전 오류는 이 파일에 없어 세지 못한다.
+    # SCOPE 는 센 범위다. 재부팅 경로는 앵커에 부팅 시각을 적으므로(setup.py
+    #   _write_session_anchor) 앵커가 있어도 부팅 직후면 BOOT 로 표시한다.
+    # 로그 원문은 여기 넣지 않고 시각만 넣는다 — 사유에 'recovering' 같은 말이
+    #   섞이면 verify_retry 가 실제 오류를 '준비 중'으로 분류한다. 원문은 다음 항목이
+    #   모으며, 이 값은 plan 뷰어에만 나온다(단일 케이스 보고서는 실패 사유만 싣는다).
     - name: "커널 하드웨어 오류 (세션 앵커 또는 현재 부팅)"
       command: >-
-        I=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null);
-        SCOPE=SESSION;
-        BOOT=$(awk -v i="$I" 'NR==1{a=$0} NR==2 && $0==i{print a}' /tmp/pim_check_anchor 2>/dev/null); [ -z "$BOOT" ] && BOOT=$(uptime -s) && SCOPE=BOOT_FALLBACK;
+        I=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); SCOPE=SESSION;
+        BOOT=$(awk -v i="$I" 'NR==1{a=$0} NR==2 && $0==i{print a}' /tmp/pim_check_anchor 2>/dev/null); [ -z "$BOOT" ] && BOOT=$(uptime -s) && SCOPE=BOOT_FALLBACK; UP=$(uptime -s);
+        T='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$';
         if [ ! -s /var/log/cantops/kern.log ]; then echo NO_SOURCE;
-        elif ! printf '%s\n' "$BOOT" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$'; then echo INVALID_START_TIME;
-        else grep -aiE 'error|fail|fault' /var/log/cantops/kern.log 2>/dev/null |
+        elif [ "$(printf '%s\n' "$UP" "$BOOT" | grep -Ec "$T")" != 2 ] ||
+        ! U=$(date -d "$UP" +%s 2>/dev/null) || ! B=$(date -d "$BOOT" +%s 2>/dev/null) ||
+        [ "$B" -gt "$(date +%s)" ]; then echo INVALID_START_TIME;
+        elif ! awk -v up="$UP" '/^[0-9][0-9][0-9][0-9]-/ && substr($0,1,19) >= up {f=1; exit} END {exit !f}' /var/log/cantops/kern.log 2>/dev/null; then echo NO_LINES_THIS_BOOT;
+        else [ "$SCOPE" = SESSION ] && [ $((B - U)) -le 5 ] && SCOPE=BOOT;
+        grep -aiE 'error|fail|fault' /var/log/cantops/kern.log 2>/dev/null |
         awk -v bt="$BOOT" 'substr($0,1,19) > bt' |
         grep -avE 'samsung-hdmi-phy|imx8-pcie-phy|i\.MX clk|imx-sdma|spi-nor|fsl-asoc-card|fsl-easrc|audio-xcvr|fsl-aud2htx|imx-xcvr|imx-micfil|imx-cdnhdmi|wm8960|imx_sec_dsim_drv|lrdmwl_pcie' |
-        awk -v scope="$SCOPE" -v bt="$BOOT" '{n++; if(n==1) first=substr($0,1,180); last=substr($0,1,180)} END {if(!n) print 0; else printf "COUNT=%d SCOPE=%s START=%s FIRST=%s LAST=%s\n",n,scope,bt,first,last}';
+        awk -v scope="$SCOPE" -v bt="$BOOT" '{n++; at=($0 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) ? substr($0,1,19) : "UNDATED"; if(n==1) first=at; last=at} END {if(!n) print 0; else printf "COUNT=%d SCOPE=%s START=%s FIRST_AT=%s LAST_AT=%s\n",n,scope,bt,first,last}';
         fi
       expected: "0"
-      on_fail: "실제 커널 오류 또는 로그 원본/시간범위 미검증 (COUNT/SCOPE/START/FIRST/LAST 확인, 부팅 오류를 세션 중 오류로 오인하지 말 것)"
+      on_fail: "실제 커널 오류(COUNT)이거나 로그 근거 없음(NO_SOURCE 등). SCOPE=BOOT·BOOT_FALLBACK 은 부팅 중 오류를 포함한다. 원문은 plan 뷰어의 진단 항목이나 보드 kern.log 의 FIRST_AT~LAST_AT 에서 확인"
+
+    - name: "커널 하드웨어 오류 줄 (진단용, 비게이팅)"
+      command: >-
+        I=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null);
+        BOOT=$(awk -v i="$I" 'NR==1{a=$0} NR==2 && $0==i{print a}' /tmp/pim_check_anchor 2>/dev/null); [ -z "$BOOT" ] && BOOT=$(uptime -s);
+        grep -aiE 'error|fail|fault' /var/log/cantops/kern.log 2>/dev/null |
+        awk -v bt="$BOOT" 'substr($0,1,19) > bt' |
+        grep -avE 'samsung-hdmi-phy|imx8-pcie-phy|i\.MX clk|imx-sdma|spi-nor|fsl-asoc-card|fsl-easrc|audio-xcvr|fsl-aud2htx|imx-xcvr|imx-micfil|imx-cdnhdmi|wm8960|imx_sec_dsim_drv|lrdmwl_pcie' |
+        awk '{n++; if(n==1) first=substr($0,1,180); last=substr($0,1,180)} END {if(!n) print "NONE"; else printf "FIRST=%s LAST=%s\n",first,last}'
+      on_fail: "커널 로그 줄을 읽지 못함 (진단용)"
 
     - name: "vsftpd 프로세스"
       command: "pgrep -x vsftpd > /dev/null && echo RUNNING || echo STOPPED"
