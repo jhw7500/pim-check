@@ -233,7 +233,7 @@ def test_matching_config_is_not_a_hardware_reset_acceptance():
 def test_setup_opt_in_enables_exact_history_contract_only_in_camera_hard_mode():
     mgr, _, _ = strict_manager()
     mgr.check_current = MagicMock(return_value=False)
-    mgr._snapshot_or_warn = MagicMock()
+    mgr._snapshot_or_fail = MagicMock()
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock()
     mgr._verify_changes = MagicMock()

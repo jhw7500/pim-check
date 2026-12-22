@@ -353,7 +353,7 @@ def _reset_outcomes(plan_path):
         mgr.check_current = MagicMock(return_value=False)
         mgr.backup = MagicMock(return_value=True)
         mgr.apply_changes = MagicMock()
-        mgr._snapshot_or_warn = MagicMock(
+        mgr._snapshot_or_fail = MagicMock(
             side_effect=lambda path: mgr._config_snapshots.__setitem__(path, "snap"))
         mgr._restore_conf = MagicMock()
         mgr._verify_changes = MagicMock()

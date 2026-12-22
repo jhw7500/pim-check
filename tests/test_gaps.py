@@ -45,6 +45,8 @@ class TestSetupBackupFailure(unittest.TestCase):
             if "jq " in cmd and "=" in cmd and "> /tmp" in cmd:
                 # apply_changes의 jq 쓰기 명령 — 이건 호출되면 안 됨
                 raise AssertionError("apply_changes should not be called after backup failure")
+            if cmd.startswith("base64 -w0"):
+                return "eyJhIjogMX0="  # 복원 원본 저장
             if "cp " in cmd and "echo OK" in cmd:
                 return None  # backup 실패
             if "jq " in cmd:
@@ -170,6 +172,8 @@ class TestFullCaseFlow(unittest.TestCase):
         applied = {"cam_width": False}
 
         def smart_mock(cmd, **kwargs):
+            if cmd.startswith("base64 -w0"):
+                return "eyJhIjogMX0="  # 복원 원본 저장
             if "jq " in cmd and "> /tmp" in cmd:
                 applied["cam_width"] = True  # apply_changes 쓰기 명령 실행됨
                 return None

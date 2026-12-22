@@ -161,7 +161,7 @@ def test_terminal_success_parser_returns_strict_request_id():
 def test_changed_edgeconf_setup_uses_apply_config_not_plain_hard_reset():
     mgr, _ = manager()
     mgr.check_current = MagicMock(return_value=False)
-    mgr._snapshot_or_warn = MagicMock()
+    mgr._snapshot_or_fail = MagicMock()
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock()
     mgr._verify_changes = MagicMock()

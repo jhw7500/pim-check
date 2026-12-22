@@ -56,12 +56,35 @@ def test_already_matching_hard_reset_rejection_does_not_recover(entrypoint):
 
 
 @pytest.mark.parametrize("entrypoint", ["pim_check", "parallel"])
+def test_unsaved_original_fails_the_run_without_changing_the_board(entrypoint):
+    ssh = _ssh()
+    mgr = SetupManager(ssh)
+    mgr._local0_log = MagicMock()
+    mgr.check_current = MagicMock(return_value=False)
+    mgr.snapshot_config = MagicMock(return_value=False)
+    mgr.backup = MagicMock(return_value=True)
+    mgr.apply_changes = MagicMock()
+    mgr.run_teardown = MagicMock()
+    mgr.reset_and_wait = MagicMock()
+    setup = {"edgeconf_changes": {".VHL_CAM.fps": 30}, "reboot_after": True}
+    profile = {"target": {}, "monitor": {"duration_sec": 0}, "checks": {}, "setup": setup}
+    with patch("setup.time.sleep"):
+        result = _run(entrypoint, profile, ssh, mgr)
+    if entrypoint == "pim_check":
+        assert result == 1
+    else:
+        assert result["status"] == "SETUP_FAILED"
+    for action in (mgr.backup, mgr.apply_changes, mgr.reset_and_wait, mgr.run_teardown):
+        action.assert_not_called()
+
+
+@pytest.mark.parametrize("entrypoint", ["pim_check", "parallel"])
 def test_partial_config_application_recovers_without_recovery_command(entrypoint):
     ssh = _ssh()
     mgr = SetupManager(ssh)
     mgr._local0_log = MagicMock()
     mgr.check_current = MagicMock(return_value=False)
-    mgr._snapshot_or_warn = MagicMock()
+    mgr._snapshot_or_fail = MagicMock()
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock(side_effect=RuntimeError("config may be partial"))
     mgr._restore_conf = MagicMock()
@@ -108,7 +131,7 @@ def test_ord_backup_failure_after_edgeconf_change_is_restored_and_reported(entry
     mgr = SetupManager(ssh)
     mgr._local0_log = MagicMock()
     mgr.check_current = MagicMock(return_value=False)
-    mgr._snapshot_or_warn = MagicMock()
+    mgr._snapshot_or_fail = MagicMock()
     mgr.backup = MagicMock(side_effect=lambda path: path == EDGECONF_PATH)
     mgr.apply_changes = MagicMock()
     mgr._restore_conf = MagicMock()
@@ -131,7 +154,7 @@ def test_ord_backup_failure_before_any_change_fails_without_needing_recovery():
     mgr = SetupManager(_ssh())
     mgr._local0_log = MagicMock()
     mgr.check_current = MagicMock(return_value=False)
-    mgr._snapshot_or_warn = MagicMock()
+    mgr._snapshot_or_fail = MagicMock()
     mgr.backup = MagicMock(return_value=False)
     mgr.apply_changes = MagicMock()
     with pytest.raises(RuntimeError, match="ord_vcm backup failed"):

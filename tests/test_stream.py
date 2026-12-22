@@ -455,7 +455,7 @@ class TestSetupDelegationToRunSetup(unittest.TestCase):
                 mgr = SetupManager(MagicMock())
                 mgr.check_current = MagicMock(return_value=False)
                 mgr._local0_log = MagicMock()
-                mgr._snapshot_or_warn = MagicMock()  # snapshot 없는 부분 적용도 복구 필요
+                mgr._snapshot_or_fail = MagicMock()  # snapshot 없는 부분 적용도 복구 필요
                 mgr.backup = MagicMock(return_value=True)
                 mgr.apply_changes = MagicMock(side_effect=RuntimeError("partial apply failed"))
                 mgr._restore_conf = MagicMock()

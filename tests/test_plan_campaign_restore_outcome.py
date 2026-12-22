@@ -77,6 +77,7 @@ def campaign(tmp_path):
                 mgr._recovery_outcome_uncertain = True
                 raise RuntimeError("camera13 result cannot be verified")
             mgr._config_snapshots[EDGECONF_PATH] = BASELINE
+            mgr._changed_conf_paths.add(EDGECONF_PATH)
             return True
 
         def reset(*args, **kwargs):
@@ -91,7 +92,7 @@ def campaign(tmp_path):
         mgr.restore_from_snapshot = lambda path: True
         mgr.reset_and_wait = reset
         if failures["stage"] == "adopt":
-            def fail_adopt(snapshots, changed_paths=()):
+            def fail_adopt(snapshots):
                 raise RuntimeError("cannot adopt campaign baseline")
             mgr.adopt_snapshots = fail_adopt
         return mgr

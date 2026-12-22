@@ -15,7 +15,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from setup import EDGECONF_PATH, ORD_VCM_PATH, SetupManager
+from setup import (EDGECONF_PATH, ORD_VCM_PATH, SETUP_SSH_RETRIES, SETUP_SSH_RETRY_WAIT,
+                   SetupManager)
+from ssh import SshConnectionError
 
 
 def _mgr():
@@ -204,16 +206,6 @@ class TestRunSetupTakesSnapshot:
         mgr.run_setup({"edgeconf_changes": {".a": 1}})
         assert order == [("snapshot", EDGECONF_PATH), ("apply", EDGECONF_PATH)]
 
-    def test_snapshot_failure_warns_but_does_not_abort(self):
-        """스냅샷 실패는 '복원 불가'일 뿐 오늘 동작과 같다 — 케이스를 죽이지 않는다."""
-        mgr = _mgr()
-        mgr.check_current = MagicMock(return_value=False)
-        mgr.backup = MagicMock(return_value=True)
-        mgr.snapshot_config = MagicMock(return_value=False)
-        mgr.apply_changes = MagicMock()
-        assert mgr.run_setup({"edgeconf_changes": {".a": 1}}) is True
-        mgr.apply_changes.assert_called_once()
-
     def test_previous_snapshots_are_cleared_at_setup_start(self):
         mgr = _mgr()
         mgr._config_snapshots[EDGECONF_PATH] = "stale"
@@ -267,32 +259,38 @@ class TestRunTeardownPrefersSnapshot:
         mgr.restore.assert_not_called()
 
 
-class TestSnapshotFailureLedger:
-    """#82 — 스냅샷 실패가 인스턴스에 남아야 plan 이 기준선 밀림을 판정한다.
+class TestSnapshotRetry:
+    """원본 저장은 접속 오류뿐 아니라 비거나 깨진 응답에도 다시 시도한다."""
 
-    `_snapshot_or_warn` 의 경고는 그 케이스 시점에 흘러가고, 캠페인 복원은 수천 줄
-    뒤에 성공으로 찍힌다 — 둘을 잇는 것이 이 원장(ledger)이다.
-    """
+    @pytest.fixture(autouse=True)
+    def _waits(self, monkeypatch):
+        self.waits = []
+        monkeypatch.setattr("setup.time.sleep", self.waits.append)
 
-    def test_failure_records_path(self):
+    @pytest.mark.parametrize("bad", [SshConnectionError("down"), "", None, "eyJhIjog"])
+    def test_a_later_good_read_is_saved(self, bad):
         mgr = _mgr()
-        mgr.ssh.run.return_value = ""          # 빈 출력 = snapshot_config 실패
-        mgr._snapshot_or_warn(EDGECONF_PATH)
-        assert mgr._snapshot_failures == {EDGECONF_PATH}
+        mgr.ssh.run.side_effect = [bad, "eyJhIjogMX0="]
+        mgr._snapshot_or_fail(EDGECONF_PATH)
+        assert mgr.get_snapshot_payload(EDGECONF_PATH) == "eyJhIjogMX0="
+        assert self.waits == [SETUP_SSH_RETRY_WAIT]
 
-    def test_success_records_nothing(self):
-        import base64
+    @pytest.mark.parametrize("bad,reason", [
+        ([SshConnectionError("noise")] * 9, "SshConnectionError"), ([""] * 9, "empty response"),
+        ([None] * 9, "empty response"), (["noise"] * 9, "not a JSON file")])
+    def test_exhausted_attempts_raise_and_keep_no_snapshot(self, capsys, bad, reason):
         mgr = _mgr()
-        mgr.ssh.run.return_value = base64.b64encode(b'{"a": 1}').decode()
-        mgr._snapshot_or_warn(EDGECONF_PATH)
-        assert mgr._snapshot_failures == set()
-
-    def test_run_setup_resets_the_ledger(self):
-        """이전 케이스의 실패가 다음 케이스로 새면 plan 이 엉뚱한 케이스를 의심한다."""
-        mgr = _mgr()
-        mgr._snapshot_failures.add(EDGECONF_PATH)
-        mgr.run_setup({})                      # 변경도 inject 도 없음 — 조기 False
-        assert mgr._snapshot_failures == set()
+        mgr._local0_log = MagicMock()
+        mgr._config_snapshots[ORD_VCM_PATH] = "eyJhIjogMX0="
+        mgr.ssh.run.side_effect = bad
+        with pytest.raises(RuntimeError) as caught:
+            mgr._snapshot_or_fail(EDGECONF_PATH)
+        assert f"[{EDGECONF_PATH}] ({reason})" in str(caught.value)
+        assert mgr.ssh.run.call_count == 1 + SETUP_SSH_RETRIES
+        assert self.waits == [SETUP_SSH_RETRY_WAIT] * SETUP_SSH_RETRIES
+        assert mgr._config_snapshots == {}
+        said = capsys.readouterr().out + str(caught.value) + str(mgr._local0_log.call_args_list)
+        assert "noise" not in said, "config content must not reach the logs"
 
 
 # A command failure without an exception must still stop the teardown/reset chain.
