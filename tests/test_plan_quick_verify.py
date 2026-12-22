@@ -165,7 +165,7 @@ def test_readiness_recording_knob(profile, enabled):
     ("multi_4ch_fhd", "ch0 duration (~60s ±5s, 첫 짧은 finalize skip)", True),
     ("multi_4ch_fhd", "ch0 파일 무결성 (codec=hevc, 1920x1080, fps≈15, .mp4)", True),
     ("720p_2ch", "ch0 mp4 fps == edgeconf fps (±0.5) — latest finalized session", True),
-    ("720p_2ch", "ch0 bitrate ~ edgeconf bps[1] (±20%) — latest finalized session", True),
+    ("720p_2ch", "ch0 bitrate ~ edgeconf bps[0] (±20%) — latest finalized session", True),
     ("fhd_3ch_012", "ch0 mp4와 srt sync (NR==2 session에서 둘 다 finalize)", True),
     ("fhd_2ch_03", "ts 파일 format = mpegts", True),
     ("fhd_2ch_03", "ch0 ts fps == 30 (±0.5)", True),
