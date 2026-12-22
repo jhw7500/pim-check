@@ -59,8 +59,6 @@ omit = [
     # 아래는 SSH + 실물 타겟 의존 스크립트/에이전트 — unit test 커버 불가
     "run_smart_verify.py",
     "run_comprehensive_verify.py",
-    "run_channel_verify.py",
-    "run_failed_retry.py",
     "run_mixed_combo_verify.py",
     "run_bps_quick.py",
     "infer_agent.py",

@@ -19,21 +19,23 @@
 일반 검사 실패(1)의 기존 연속 실행 정책은 유지한다.
 검사 예외나 보고서·알림 저장 예외가 겹쳐도 복구 불확실 상태에서는 코드 4를 유지한다.
 복구 상태가 확인된 일반 실행·보고 오류의 기존 예외 전달 동작은 유지한다.
-Plan CLI의 기존 PASS/FAIL/WARN/설정 오류 코드 매핑은 별도이며 바뀌지 않는다.
 Plan gate는 FAULT_RECOVERY_UNVERIFIED가 있으면 합격률 임계값보다 우선하여 FAIL을 낸다.
 카메라 복구 결과를 알 수 없어 중단한 Plan도 이 표시를 남긴다.
+Plan CLI는 이 표시가 있으면 일반 FAIL(1)이 아니라 4를 반환한다. 보고서 저장이 실패해도 4를 유지한다.
+나머지 Plan 종료 코드는 0(PASS), 1(FAIL), 2(WARN), 3(실행 전 거부)이다.
 
 --parallel은 한 타겟이라도 복구 상태를 확인하지 못하면 코드 4를 반환한다. 요약에
 타겟별 이유를 출력하고, 정리 전에 모은 검사 결과는 결과 목록에 남긴다.
 
-### 코드 4에서 멈추지 않는 실행기
+### 연속 실행기의 중단
 
-다음 실행기는 코드 4를 일반 실패와 구분하지 않고 다음 케이스나 Plan을 실행한다.
-장애 주입 케이스에는 쓰지 않는다. 쓰다가 복구 미확인이 나오면 직접 멈추고 보드를 확인한다.
-
-- 케이스를 이어서 실행: runner_loop.py, run_failed_retry.py, run_channel_verify.py,
-  scripts/recheck_top5.sh
-- Plan을 이어서 실행: scripts/auto_chain.sh, scripts/auto_overnight.sh, scripts/auto_weekend.sh
+- runner_loop.py는 코드 4를 받으면 다음 케이스를 실행하지 않고 4로 끝난다.
+  docker-compose의 runner는 자동으로 다시 켜지지 않는다. 보드를 확인한 뒤
+  `docker-compose up -d`로 켠다. 호스트를 재부팅한 뒤에도 직접 켜야 한다.
+- scripts/auto_chain.sh, scripts/auto_overnight.sh, scripts/auto_weekend.sh는 Plan이
+  0~3으로 끝났을 때만 다음 Plan을 실행한다. 4이거나 중단·강제 종료된 코드(130, 137 등)면
+  그 코드로 끝나고, 완료 표시 파일에 `STOPPED plan=... exit=...`을 남긴다.
+- with_pim_board.sh가 보드를 점유하지 못했을 때도 종료 코드가 4다. 이때는 Plan 로그가 없다.
 
 ### 설정 파일 복원 확인
 
@@ -64,7 +66,7 @@ JSON 원본을 확인한다. 호스트에 시험 전 스냅샷이 있으면 백�
 `case_name: campaign_restore`인 별도 실패 결과를 추가한다.
 실제 케이스의 성공/실패 결과는 그대로 보존한다. `campaign_restore`는 내부 결과용 이름이다.
 이 결과의 `FAULT_RECOVERY_UNVERIFIED`는 gate 임계값보다 우선하므로
-합격률 임계값이 0이어도 FAIL이고 Plan CLI 종료 코드는 기존 매핑에 따라 1이다.
+합격률 임계값이 0이어도 FAIL이고 Plan CLI 종료 코드는 4다.
 
 JSON/JUnit/HTML/Markdown 보고서와 진행 이벤트에 이 실패를 포함한다.
 정상 케이스 2개 뒤 최종 복원이 실패하면 뷰어는 완료 3/3, PASS 2, FAIL 1로 표시한다.

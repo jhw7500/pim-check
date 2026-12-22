@@ -1102,6 +1102,12 @@ def _baseline_case_status(baseline: dict, case_name: str) -> str | None:
 
 # ── Gate Evaluation (Phase 3) ─────────────────────────────────────
 
+def has_unverified_recovery(executions: list[CaseExecution]) -> bool:
+    """보드 복구를 확인하지 못한 실행이 하나라도 있으면 True."""
+    return any((exe.error or "").startswith("FAULT_RECOVERY_UNVERIFIED")
+               for exe in executions)
+
+
 def evaluate_gate(plan: Plan,
                   executions: list[CaseExecution],
                   baseline: dict | None = None) -> GateResult:
@@ -1157,12 +1163,8 @@ def evaluate_gate(plan: Plan,
     pass_rate = (pass_count / total) if total > 0 else 0.0
 
     # Unknown target recovery overrides even a permissive pass-rate policy.
-    recovery_unverified = any(
-        (exe.error or "").startswith("FAULT_RECOVERY_UNVERIFIED")
-        for exe in executions
-    )
     # verdict
-    if recovery_unverified:
+    if has_unverified_recovery(executions):
         verdict = "FAIL"
     elif fail_on_regression and regressions:
         verdict = "FAIL"

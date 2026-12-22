@@ -184,19 +184,64 @@ def test_failed_progress_sink_cannot_hide_the_cleanup_result(campaign):
     assert executions[-1].section == "cleanup"
 
 
-def test_cli_exit_and_replayed_viewer_include_final_restore_failure(campaign, tmp_path, monkeypatch):
-    events = tmp_path / "events"
-    monkeypatch.setattr(run_stream, "default_events_dir", lambda: str(events))
+def _cli(campaign, tmp_path, monkeypatch, *, render=lambda *args, **kwargs: []):
+    """Run the real plan CLI against the mocked board and return its exit code."""
+    monkeypatch.setattr(run_stream, "default_events_dir", lambda: str(tmp_path / "events"))
     monkeypatch.setattr(pim_check, "PROFILES_DIR", str(campaign["profiles"]))
-    monkeypatch.setattr(plan_mod, "render_reports", lambda *args, **kwargs: [])
+    monkeypatch.setattr(plan_mod, "render_reports", render)
     monkeypatch.setattr(pim_check, "SshClient", campaign["ssh_factory"])
     monkeypatch.setattr(setup_mod, "SetupManager", campaign["setup_factory"])
     monkeypatch.setattr(engine_mod, "Engine", campaign["engine_factory"])
-    args = argparse.Namespace(plan="smoke", host="board.invalid",
-                              user=None, password=None, duration=None,
-                              quiet=True, until_pass=False)
+    return pim_check._run_plan(argparse.Namespace(
+        plan="smoke", host="board.invalid", user=None, password=None,
+        duration=None, quiet=True, until_pass=False))
 
-    assert pim_check._run_plan(args) == 1
+
+def _broken_report(*args, **kwargs):
+    raise OSError("disk full")
+
+
+@pytest.mark.parametrize("stage", ["adopt", "reset", "uncertain"])
+def test_cli_exit_separates_unverified_recovery_from_an_ordinary_fail(
+        campaign, tmp_path, monkeypatch, stage):
+    campaign["failures"]["stage"] = stage
+
+    assert _cli(campaign, tmp_path, monkeypatch) == pim_check.EXIT_RECOVERY_UNVERIFIED
+
+
+def test_cli_exit_stays_1_when_only_the_checks_failed(campaign, tmp_path, monkeypatch):
+    campaign["failures"].update(stage=None, engine=RuntimeError("collection failed"))
+    plan_file = campaign["profiles"] / "plans" / "smoke.yaml"
+    data = yaml.safe_load(plan_file.read_text())
+    data["gate"]["threshold_pass_rate"] = 1.0
+    plan_file.write_text(yaml.safe_dump(data))
+
+    assert _cli(campaign, tmp_path, monkeypatch) == 1
+
+
+def test_cli_exit_stays_0_when_recovery_was_verified(campaign, tmp_path, monkeypatch):
+    campaign["failures"]["stage"] = None
+
+    assert _cli(campaign, tmp_path, monkeypatch) == 0
+
+
+def test_report_error_does_not_hide_unverified_recovery(campaign, tmp_path, monkeypatch, capsys):
+    assert _cli(campaign, tmp_path, monkeypatch,
+                render=_broken_report) == pim_check.EXIT_RECOVERY_UNVERIFIED
+    assert "disk full" in capsys.readouterr().out
+
+
+def test_report_error_is_still_raised_after_verified_recovery(campaign, tmp_path, monkeypatch):
+    campaign["failures"]["stage"] = None
+
+    with pytest.raises(OSError, match="disk full"):
+        _cli(campaign, tmp_path, monkeypatch, render=_broken_report)
+
+
+def test_cli_exit_and_replayed_viewer_include_final_restore_failure(campaign, tmp_path, monkeypatch):
+    events = tmp_path / "events"
+
+    assert _cli(campaign, tmp_path, monkeypatch) == pim_check.EXIT_RECOVERY_UNVERIFIED
     lines = (events / "current.jsonl").read_text().splitlines()
     records = [json.loads(line) for line in lines]
     ends = [record for record in records if record["event_type"] == "case_end"]

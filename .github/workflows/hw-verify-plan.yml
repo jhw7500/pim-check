@@ -102,7 +102,8 @@ jobs:
           "
 
       - name: Run plan
-        # exit code: 0=PASS, 1=FAIL, 2=WARN, 3=plan err.
+        # exit code: 0=PASS, 1=FAIL, 2=WARN, 3=plan err, 4=복구 미확인.
+        # with_pim_board.sh 가 보드를 점유하지 못했을 때도 4 다. 이때는 plan 로그가 없다.
         # WARN(2)도 GHA job은 success로 간주 — known_issue 발생이지 회귀 아님.
         # 정확한 exit code는 reports/{plan}/{ts}.json의 gate.verdict로 확인.
         #

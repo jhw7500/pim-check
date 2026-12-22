@@ -57,6 +57,9 @@ docker-compose up -d
 # 중지: docker-compose down
 ```
 
+`runner`는 보드 복구를 확인하지 못하면 멈추고, 자동으로 다시 켜지지 않습니다.
+보드를 확인한 뒤 `docker-compose up -d`로 다시 켜세요. PC를 재부팅한 뒤에도 같습니다.
+
 ## 네트워크 설정
 
 Docker Desktop에서 타겟 보드(192.168.x.x)에 접근하려면:

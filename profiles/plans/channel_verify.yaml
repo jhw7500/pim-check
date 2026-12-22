@@ -1,6 +1,6 @@
 # channel_verify.yaml — run_channel_verify.py 마이그레이션
 #
-# 원본: run_channel_verify.py (160줄)
+# 원본: run_channel_verify.py (160줄, #211 에서 삭제)
 #   - 32개 generated 케이스(720p/fhd × 4채널 × vflip/ae) 순차 실행
 #   - pim_check.py를 subprocess로 호출하여 각 케이스 단독 실행
 #   - 케이스당 timeout=900s, SSH 복구 대기 120s
@@ -53,6 +53,6 @@ reports:
   - format: json
     path: reports/channel_verify/{timestamp}.json
 
-# 노트: run_failed_retry.py(13개 specific FAIL 재실행)는 별도 plan 불필요.
+# 노트: run_failed_retry.py(13개 specific FAIL 재실행, #211 에서 삭제)는 별도 plan 불필요.
 #       plan v1.1의 --retry-failed CLI 플래그로 동등 처리 예정.
 #       ("실패 13건만 다시 돌리기" = `pim_check.py --plan channel_verify --retry-failed`)

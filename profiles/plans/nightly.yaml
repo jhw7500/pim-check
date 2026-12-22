@@ -7,9 +7,9 @@
 #   ✓ run_comprehensive_verify.py → 4채널 × 4 setting × 2 res (96)
 #   ✓ run_smart_verify.py         → bps + ord_disk + cap (부분, 9 combos는 미표현)
 #   ✓ run_mixed_combo_verify.py   → 2ch/3ch/4ch 조합 (부분)
-#   ✓ run_channel_verify.py       → vflip + ae (32)
+#   ✓ run_channel_verify.py       → vflip + ae (32) — 러너는 삭제됨
 #   ✓ run_bps_quick.py            → bps (3, ch0만)
-#   ⊘ run_failed_retry.py         → execution.case_retry로 대체
+#   ⊘ run_failed_retry.py         → execution.case_retry로 대체 — 러너는 삭제됨
 
 name: "Nightly Full Regression"
 description: |
