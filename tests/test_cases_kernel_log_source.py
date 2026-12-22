@@ -113,14 +113,17 @@ class TestExitConvention:
           값을 **추출**하는 fsync 체크가 이 형태다(카운트가 아니라 fps 값을 비교).
           이 형태가 규약을 만족한다는 근거는 형태 목록이 아니라
           `TestFsyncCommandsActuallyHonorTheContract` 가 **실행으로** 댄다.
+        - `if <근거 없음>; then echo …; elif …; else <위 형태>; fi` — 모든 분기가 출력한다.
+          실행 확인은 test_cases_kernel_log_evidence 가 한다(#211).
         """
         bad = []
         for fname, name, cmd, _ in _kernel_log_commands():
-            ends_wc = cmd.rstrip().endswith("| wc -l")
+            ends_wc = re.search(r"\| wc -l(; fi)?$", cmd.strip()) is not None
             # "END 블록이 문자열에 있다" 가 아니라 "END 에 도달한다" 를 봐야 한다 —
             # awk 의 입력이 파이프여야 파일 열기 실패로 죽지 않는다.
-            awk_reaches_end = ("END { print n+0 }" in cmd
-                               and re.search(r"\|\s*awk\b", cmd) is not None)
+            awk_reaches_end = (
+                re.search(r'END \{ (if \(!s\) print "NO_KERNEL_LINES"; else )?print n\+0 \}', cmd)
+                is not None and re.search(r"\|\s*awk\b", cmd) is not None)
             ends_echo_branches = re.search(
                 r"&&\s*echo\s+\S+\s*\|\|\s*echo\s+\S+$", cmd.strip()) is not None
             # board_error_detect emits '0' on clean evidence and

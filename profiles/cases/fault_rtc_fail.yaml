@@ -16,9 +16,16 @@ checks:
       on_fail: "hwclock cannot read RTC — I2C bus communication failure"
 
     - name: "No RTC errors in dmesg"
-      command: "cat /var/log/cantops/kern.log 2>/dev/null | awk 'match($0, /\\[ *[0-9]+\\.[0-9]+\\]/) { t=substr($0,RSTART+1,RLENGTH-2)+0; if (t<prev) n=0; prev=t; if (tolower($0) ~ /rtc.*error|rtc.*fail|rtc.*timeout/) n++ } END { print n+0 }'"
+      # 출력이 0 일 때만 통과한다. NO_SOURCE(로그 없음)와 NO_KERNEL_LINES(커널 시각이 있는
+      #   줄을 하나도 못 읽음)는 근거가 없다는 뜻이라 실패다 (#211). RTC 고장을 찾는 항목이라
+      #   벽시계를 쓰지 않으므로, 이번 부팅 전에 멈춘 로그는 가려내지 못한다.
+      command: >-
+        if [ ! -s /var/log/cantops/kern.log ]; then echo NO_SOURCE;
+        else cat /var/log/cantops/kern.log 2>/dev/null |
+        awk 'match($0, /\[ *[0-9]+\.[0-9]+\]/) { s=1; t=substr($0,RSTART+1,RLENGTH-2)+0; if (t<prev) n=0; prev=t; if (tolower($0) ~ /rtc.*error|rtc.*fail|rtc.*timeout/) n++ } END { if (!s) print "NO_KERNEL_LINES"; else print n+0 }';
+        fi
       expected: "0"
-      on_fail: "RTC errors found in kernel log"
+      on_fail: "RTC errors found in kernel log (출력이 NO_* 이면 로그 근거 없음)"
 
     - name: "I2C bus for RTC responsive"
       command: "i2cdetect -y 0 2>/dev/null | grep -c 'UU\\|[0-9a-f][0-9a-f]' || echo 0"
