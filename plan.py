@@ -566,7 +566,8 @@ def _run_single_case(ssh, profile: dict, case_name: str,
                      setup_factory: Callable | None,
                      monitor_cap_sec: int | None = None,
                      monitor_until_pass: bool = False,
-                     mgr_holder: list | None = None) -> tuple[list, bool, str | None]:
+                     mgr_holder: list | None = None,
+                     written_since_reset: set | None = None) -> tuple[list, bool, str | None]:
     """단일 case의 setup → engine.run_snapshot → known_issue 처리 한 번 실행.
 
     Args:
@@ -575,6 +576,8 @@ def _run_single_case(ssh, profile: dict, case_name: str,
             위해서다 — SetupManager 는 teardown 복원 원본(_config_snapshots)을
             인스턴스 속성에 들고 있어서, 새로 만들면 그 상태가 비어 복원이 항상
             폴백으로 떨어진다 (pim-check#67).
+        written_since_reset: 쓴 뒤 아직 재부팅하지 못한 설정 파일. 케이스와 재시도가
+            함께 써야, 앞 시도가 재부팅 전에 끝났을 때 다음 시도가 재부팅을 건너뛰지 않는다.
 
     Returns: (results, passed, error). error는 None or "NO_SSH"/"SETUP_TIMEOUT"/"EXCEPTION:..."
     """
@@ -589,6 +592,8 @@ def _run_single_case(ssh, profile: dict, case_name: str,
         from setup import readiness_kwargs
         try:
             setup_mgr = setup_factory(ssh)
+            if written_since_reset is not None:
+                setup_mgr._written_since_reset = written_since_reset
             # 예외로 빠져나가도 teardown 이 이 인스턴스를 쓰도록 먼저 담는다 —
             # run_setup 이 중간에 실패해도 그때까지의 스냅샷은 유효하다.
             if mgr_holder is not None:
@@ -726,6 +731,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
     campaign_snapshots: dict[str, str] = {}
     campaign_edge_changes: dict = {}
     campaign_ord_changes: dict = {}
+    written_since_reset: set[str] = set()
     # 아직 해제되지 않은 fault 의 복구 명령. 케이스별 복구가 끝나면 None 이 된다.
     # SIGINT/SIGTERM 이 `_run_single_case` 도중에 오면 케이스별 복구 블록에 도달하지
     # 못하므로, finally 가 이 값을 보고 대신 복구한다 — graceful shutdown 핸들러가
@@ -816,6 +822,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
                     monitor_until_pass=(plan.execution.get("monitor_until_pass", False)
                                         and case_name not in full_monitor),
                     mgr_holder=_mgr_holder,
+                    written_since_reset=written_since_reset,
                 )
                 if _mgr_holder:
                     if getattr(_mgr_holder[0], "_recovery_outcome_uncertain", False) is True:

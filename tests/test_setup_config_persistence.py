@@ -43,16 +43,19 @@ class Board:
 
     reformats이면 보드의 `init.py power_on`처럼 부팅할 때 값은 그대로 두고 서식만 다시 쓴다.
     unsaved는 path의 원본을 호스트에 저장하려는 읽기 중 실패할 순번(0부터)이다.
+    unconfirmed는 설정을 쓴 직후의 확인을 한 번 놓칠 파일이고, no_boot는 새 부팅을 확인하지 못할 횟수다.
     """
 
     def __init__(self, root, *, lose_at=0, path=EDGECONF_PATH, backup_fails=False, reformats=False,
-                 unsaved=()):
+                 unsaved=(), unconfirmed=None, no_boot=0):
         self.root = root
         self.unsaved, self.saves, self.saving = unsaved, 0, False
         self.reformats = reformats
         self.lose_at, self.path, self.backup_fails = lose_at, path, backup_fails
         self.resets = 0
         self.restored = []
+        self.resets_when_checked = []
+        self.unconfirmed, self.no_boot = unconfirmed, no_boot
         self.unreadable = False
         self.file(BACKUP_DIR).mkdir(parents=True)
         for conf_path, document in ORIGINAL.items():
@@ -78,6 +81,9 @@ class Board:
             return None
         if "base64 -d" in command:
             self.restored += [path for path in BOTH if path in command]
+        if self.unconfirmed and "tojson" in command and self.unconfirmed in command:
+            self.unconfirmed = None
+            return None
         if self.saving:
             self.saves += 1
             if self.saves - 1 in self.unsaved:
@@ -87,6 +93,9 @@ class Board:
         return done.stdout.strip() if done.returncode == 0 else None
 
     def reset(self, *_args, **_kwargs):
+        if self.no_boot:
+            self.no_boot -= 1
+            raise TimeoutError("no new boot")
         self.resets += 1
         for path in BOTH:
             backup = self.file(f"{BACKUP_DIR}/{path.rsplit('/', 1)[1]}.bak")
@@ -124,8 +133,9 @@ def _run_plan(tmp_path, board, *, case_retry=0, cases=("configured",)):
         {"target": {"host": "board.invalid"}, "monitor": {"duration_sec": 0}}))
     (profiles / "cases" / "configured.yaml").write_text(yaml.safe_dump(
         {"name": "configured", "setup": _setup(*BOTH)}))
-    (profiles / "cases" / "edge_only.yaml").write_text(yaml.safe_dump(
-        {"name": "edge_only", "setup": {"edgeconf_changes": {".VHL_CAM.fps": 20}, "reboot_after": True}}))
+    for name in ("edge_only", "edge_same"):
+        (profiles / "cases" / f"{name}.yaml").write_text(yaml.safe_dump(
+            {"name": name, "setup": {"edgeconf_changes": {".VHL_CAM.fps": 20}, "reboot_after": True}}))
     checked = []
 
     def engine_factory(_ssh, _profile):
@@ -133,6 +143,7 @@ def _run_plan(tmp_path, board, *, case_retry=0, cases=("configured",)):
 
         def snapshot():
             checked.append(board.contents())
+            board.resets_when_checked.append(board.resets)
             return [{"name": "probe", "passed": True, "reason": "OK", "data": {}, "duration_ms": 1}]
 
         engine.run_snapshot.side_effect = snapshot
@@ -294,6 +305,58 @@ def test_a_retry_applies_the_lost_settings_again(tmp_path):
     assert [(e.passed, e.retries_used) for e in executions] == [(True, 1)]
     assert [json.loads(seen[EDGECONF_PATH])["VHL_CAM"]["fps"] for seen in checked] == [30]
     assert board.contents() == board.original
+
+
+@pytest.mark.parametrize("fault", [
+    {"unconfirmed": EDGECONF_PATH}, {"unconfirmed": ORD_VCM_PATH}, {"no_boot": 1}])
+def test_a_retry_resets_the_board_even_if_the_files_already_match(tmp_path, fault):
+    """파일에는 케이스 설정이 있어도 재부팅 전이면, 보드는 아직 이전 설정으로 동작한다."""
+    board = Board(tmp_path, **fault)
+    executions, _verdict, _checked = _run_plan(tmp_path, board, case_retry=1)
+
+    assert [(e.passed, e.retries_used) for e in executions] == [(True, 1)]
+    assert board.resets_when_checked == [1]
+    assert board.contents() == board.original
+
+
+@pytest.mark.parametrize("path", BOTH)
+def test_an_unconfirmed_write_is_applied_by_the_next_setup(tmp_path, path):
+    board = Board(tmp_path, unconfirmed=path)
+    mgr = board.manager()
+    with pytest.raises(RuntimeError):
+        mgr.run_setup(_setup(path))
+    assert board.resets == 0
+
+    assert mgr.run_setup(_setup(path)) is True
+    assert board.resets == 1
+
+
+def test_the_next_case_resets_the_board_if_the_previous_one_could_not(tmp_path):
+    board = Board(tmp_path, unconfirmed=EDGECONF_PATH)
+    executions, _verdict, _checked = _run_plan(tmp_path, board, cases=["edge_only", "edge_same"])
+
+    assert [(e.case_name, e.passed) for e in executions] == [("edge_only", False), ("edge_same", True)]
+    assert board.resets_when_checked == [1]
+
+
+def test_a_case_that_already_matches_after_a_reset_is_not_reset_again(tmp_path):
+    board = Board(tmp_path)
+    executions, _verdict, _checked = _run_plan(tmp_path, board, cases=["edge_only", "edge_same"])
+
+    assert [e.passed for e in executions] == [True, True]
+    assert board.resets_when_checked == [1, 1]
+
+
+def test_an_unapplied_ord_vcm_file_needs_a_full_reboot(tmp_path):
+    """camera_hard는 ord_vcm을 다시 읽지 않으므로, 이번에 쓰지 않았어도 알려야 한다."""
+    board = Board(tmp_path)
+    mgr = board.manager()
+    mgr._written_since_reset.add(ORD_VCM_PATH)
+    mgr.reset_and_wait = MagicMock()
+    mgr.run_setup(_setup(EDGECONF_PATH, reset_mode="camera_hard"))
+
+    assert mgr.reset_and_wait.call_args.kwargs["ord_changed"] is True
+    assert mgr._written_since_reset == set()
 
 
 @pytest.mark.parametrize("path", BOTH)

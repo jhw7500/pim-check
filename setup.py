@@ -506,6 +506,9 @@ class SetupManager:
         # 이번 setup 이 실제로 쓰기를 시도한 설정 파일. 값이 이미 같아 건너뛴
         # 파일은 넣지 않는다.
         self._changed_conf_paths: set[str] = set()
+        # 쓴 뒤 아직 재부팅하지 못한 설정 파일. 보드는 이전 설정으로 동작 중이다.
+        # plan 은 케이스와 재시도마다 매니저를 새로 만들므로 이 집합을 함께 쓰게 한다.
+        self._written_since_reset: set[str] = set()
 
     def _backup_path(self, conf_path: str) -> str:
         """conf_path에 대응하는 backup 경로 (보드 fw config_guard.sh 인식)."""
@@ -1425,7 +1428,9 @@ class SetupManager:
 
         edge_match = (not edge_changes) or self.check_current(edge_changes, EDGECONF_PATH)
         ord_match = (not ord_changes) or self.check_current(ord_changes, ORD_VCM_PATH)
-        if edge_match and ord_match:
+        # 파일이 맞아도 재부팅하지 못한 쓰기가 남았으면 보드에는 아직 적용되지 않았다.
+        reset_pending = bool(self._written_since_reset) and setup_config.get("reboot_after", False)
+        if edge_match and ord_match and not reset_pending:
             # A hard-reset acceptance case must trigger a fresh hardware
             # transition; an already-matching source is NOT a successful reset.
             if (setup_config.get("require_hard_reset")
@@ -1463,6 +1468,7 @@ class SetupManager:
                 raise RuntimeError("edgeconf backup failed; case settings were not applied")
             self._setup_mutation_attempted = True
             self._changed_conf_paths.add(EDGECONF_PATH)
+            self._written_since_reset.add(EDGECONF_PATH)
             self.apply_changes(edge_changes, EDGECONF_PATH)
 
         if ord_changes and not ord_match:
@@ -1474,6 +1480,7 @@ class SetupManager:
                 raise RuntimeError("ord_vcm backup failed; case settings were not applied")
             self._setup_mutation_attempted = True
             self._changed_conf_paths.add(ORD_VCM_PATH)
+            self._written_since_reset.add(ORD_VCM_PATH)
             self.apply_changes(ord_changes, ORD_VCM_PATH)
 
         self._local0_log("setup APPLIED — issuing reboot")
@@ -1484,12 +1491,13 @@ class SetupManager:
             self.reset_and_wait(
                 reset_mode,
                 stabilize_sec,
-                ord_changed=bool(ord_changes),
+                ord_changed=bool(ord_changes) or ORD_VCM_PATH in self._written_since_reset,
                 source_changed=bool(edge_changes),
                 **({"require_hard_reset": True}
                    if setup_config.get("require_hard_reset")
                    and reset_mode == "camera_hard" else {}),
             )
+            self._written_since_reset.clear()
             # 부팅 때 config_guard 가 설정을 되돌렸으면 케이스 설정이 아닌 보드를 검사하게 된다 (#208)
             self._verify_changes(edge_changes, EDGECONF_PATH, "post-reset")
             self._verify_changes(ord_changes, ORD_VCM_PATH, "post-reset")
