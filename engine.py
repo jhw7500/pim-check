@@ -14,7 +14,7 @@ _MEASUREMENT_RE = re.compile(r"(?<![A-Za-z0-9])\d+")
 from checks import checks_for_scope
 from checks.custom import failing_items as _custom_failing_items
 from ssh import SshClient, SshTimeoutError, SshConnectionError
-from verify_retry import is_stabilization_reason
+from verify_retry import CPU_UNAVAILABLE, is_stabilization_reason
 
 DEFAULT_SHUTDOWN_TIMEOUT = 600  # 10분
 DEFAULT_SHUTDOWN_POLL = 60      # 1분
@@ -282,7 +282,9 @@ class Engine:
                 if name not in merged:
                     merged[name] = copy.deepcopy(entry)
                 else:
-                    if not entry["passed"]:
+                    # CPU 를 못 읽은 표본이 앞에서 잰 실제 위반을 덮지 않게 한다 (#208)
+                    if not entry["passed"] and (
+                            merged[name]["passed"] or CPU_UNAVAILABLE not in str(entry["reason"])):
                         merged[name] = copy.deepcopy(entry)
 
         first_pass, post_pass = _post_pass_failures(snapshots)

@@ -20,6 +20,8 @@ from typing import Callable
 MAX_ATTEMPTS = int(os.environ.get("PIM_VERIFY_MAX_ATTEMPTS", "3"))
 RETRY_WAIT_SEC = int(os.environ.get("PIM_VERIFY_RETRY_WAIT", "60"))
 
+CPU_UNAVAILABLE = " CPU unavailable"
+
 STABILIZATION_INDICATORS: tuple[str, ...] = (
     "NEED_2_FINALIZES",
     "recovering",
@@ -34,7 +36,7 @@ STABILIZATION_INDICATORS: tuple[str, ...] = (
     " is not running",
     # CPU 를 읽지 못함(명령 실패, 조회 사이 프로세스 종료) — 이탈이 아니라 아직 재지 못한
     # 것이라 재시도한다. 계속 못 읽으면 재시도 소진 후 fail 로 남는다 (checks/process.py).
-    " CPU unavailable",
+    CPU_UNAVAILABLE,
     # 부팅 경계 직후 파일이 아직 finalize 되지 않아 ffprobe 가 메타데이터를 읽지 못하는
     # 경우 — 녹화가 완성된 뒤 재시도하면 해소된다.
     "FAIL:NO_BR",   # bitrate 측정 불가 (파일 미완성)
@@ -71,16 +73,13 @@ def is_stabilization_reason(reason) -> bool:
 
 def is_stabilization_fail(results: list) -> bool:
     """안정화 미달(=재시도 가치 있음) 시그널이 결과에 있는지 판정."""
-    for r in results:
-        if not isinstance(r, dict):
-            continue
-        if r.get("passed"):
-            continue
-        if "known_issue" in r:
-            continue
-        if is_stabilization_reason(r.get("reason", "")):
-            return True
-    return False
+    reasons = [str(r.get("reason") or "") for r in results
+               if isinstance(r, dict) and not r.get("passed") and "known_issue" not in r]
+    waiting = [r for r in reasons if is_stabilization_reason(r)]
+    if len(waiting) < len(reasons):
+        # CPU 를 못 읽었다는 이유만으로 다른 체크의 실제 실패까지 retry 로 지우지 않는다 (#208)
+        waiting = [r for r in waiting if CPU_UNAVAILABLE not in r]
+    return bool(waiting)
 
 
 def _has_real_fail(results: list) -> bool:

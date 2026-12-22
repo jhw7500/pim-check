@@ -207,6 +207,31 @@ def test_measured_violation_is_not_erased_by_unreadable_cpu(
     assert unread in failed["data"]["cpu_errors"]  # 못 읽은 사실은 결과 데이터에 남는다
 
 
+def test_violation_before_first_pass_is_not_erased_by_later_unreadable_cpu():
+    """앞 표본에서 잰 위반을 뒤 표본의 못 읽음이 덮지 않는다 — 덮으면 retry 통과로 사라진다."""
+    results, calls = _run([[_process("9.0")], [_process("")]], [[_process()], [_process()]])
+    assert "CPU 9.0% > max 3.0%" in _failed(results)["process"]["reason"]
+    assert calls == 2  # retry 없음
+
+
+@pytest.mark.parametrize("other", [
+    lambda bad: _thermal(90 if bad else None),
+    lambda bad: _custom(ch0="FAIL:148kbps" if bad else "OK"),
+], ids=["thermal", "custom_commands"])
+def test_violation_of_other_check_is_not_erased_by_unreadable_cpu(other):
+    """CPU 를 못 읽었다는 이유로 다른 점검의 실제 실패까지 retry 하지 않는다."""
+    results, calls = _run([[_process(""), other(True)]], [[_process(), other(False)]] * 2)
+    assert set(_failed(results)) == {"process", other(True)["name"]}
+    assert calls == 1
+
+
+def test_unreadable_cpu_with_unfinished_file_still_recovers():
+    """함께 난 실패도 준비 중 신호(NO_FILE 등)뿐이면 지금처럼 retry 로 회복된다."""
+    results, _calls = _run(
+        [[_process(""), _custom(ch0="FAIL:NO_FILE")]], [[_process(), _custom()]])
+    assert _failed(results) == {}
+
+
 # ── 기존 동작 보존 ─────────────────────────────────────────────────
 
 def test_pre_pass_failure_then_pass_still_passes():
