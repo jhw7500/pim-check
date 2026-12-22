@@ -3,10 +3,12 @@ tests/test_checks_process.py - ProcessCheck 단위 테스트
 """
 from __future__ import annotations
 
+import subprocess
 import unittest
 from unittest.mock import MagicMock
 
 from checks.process import ProcessCheck
+from tests.proc_sample import gst_sample, stat_line
 
 
 class TestProcessCheckCollect(unittest.TestCase):
@@ -174,15 +176,16 @@ class TestProcessCheckCpuUnreadable(unittest.TestCase):
     def _judge(self, **ps_output):
         """프로세스별 ps 출력을 정해 collect → validate 결과를 돌려준다."""
         pids = {"gstApp": "101", "BG_Check_for_pim": "102", "ord": "103"}
-        outputs = {"gstApp": "10.0", "BG_Check_for_pim": "0.3", "ord": "0.1", **ps_output}
+        outputs = {"BG_Check_for_pim": "0.3", "ord": "0.1", **ps_output}
 
         def run(cmd):
             for proc, pid in pids.items():
                 if cmd == f"pgrep -x {proc}":
                     return pid
-                if cmd.startswith(f"ps -p {pid} "):
+                if proc != "gstApp" and cmd.startswith(f"ps -p {pid} "):
                     return outputs[proc]
-            raise AssertionError(cmd)
+            assert "/proc/101/stat" in cmd, cmd
+            return gst_sample(10)
 
         ssh = MagicMock()
         ssh.run.side_effect = run
@@ -190,20 +193,19 @@ class TestProcessCheckCpuUnreadable(unittest.TestCase):
         return data, self.check.validate(data, self.config)
 
     def test_unreadable_cpu_fails_and_names_the_process(self):
-        for proc in ("gstApp", "BG_Check_for_pim"):
-            for raw in (None, "", "N/A", "nan", "inf", "-3"):
-                with self.subTest(proc=proc, raw=raw):
-                    data, (passed, reason) = self._judge(**{proc: raw})
-                    self.assertIsNone(data["cpu"][proc])
-                    self.assertFalse(passed)
-                    self.assertIn(f"{proc} CPU unavailable", reason)
-                    self.assertIn(repr(raw), reason)
+        for raw in (None, "", "N/A", "nan", "inf", "-3"):
+            with self.subTest(raw=raw):
+                data, (passed, reason) = self._judge(BG_Check_for_pim=raw)
+                self.assertIsNone(data["cpu"]["BG_Check_for_pim"])
+                self.assertFalse(passed)
+                self.assertIn("BG_Check_for_pim CPU unavailable", reason)
+                self.assertIn(repr(raw), reason)
 
     def test_real_zero_and_normal_values_still_pass(self):
-        for raw in ("0.0", "2.5", " 10.0\n"):
+        for raw in ("0.0", "2.5", " 1.0\n"):
             with self.subTest(raw=raw):
-                data, verdict = self._judge(gstApp=raw)
-                self.assertEqual(data["cpu"]["gstApp"], float(raw))
+                data, verdict = self._judge(BG_Check_for_pim=raw)
+                self.assertEqual(data["cpu"]["BG_Check_for_pim"], float(raw))
                 self.assertEqual(verdict, (True, "OK"))
 
     def test_unreadable_cpu_of_unjudged_process_is_ignored(self):
@@ -211,6 +213,82 @@ class TestProcessCheckCpuUnreadable(unittest.TestCase):
         data, verdict = self._judge(ord=None)
         self.assertIsNone(data["cpu"]["ord"])
         self.assertEqual(verdict, (True, "OK"))
+
+
+class TestGstAppIntervalCpu(unittest.TestCase):
+    """gstApp CPU 는 수명 평균(ps)이 아니라 점검 시점의 1초 구간으로 잰다 (#208)."""
+
+    def _judge(self, sample, gst_range=(0, 400)):
+        config = {"processes": {"required": ["gstApp"]}, "cpu": {"gst_range": list(gst_range)}}
+        ssh = MagicMock()
+        ssh.run.side_effect = lambda cmd: "101" if cmd.startswith("pgrep") else sample
+        data = ProcessCheck().collect(ssh, config)
+        self.assertEqual(ssh.run.call_count, 2)  # pgrep 1 + 표본 1: 대기는 보드에서 한다
+        return data["cpu"]["gstApp"], ProcessCheck().validate(data, config)
+
+    def test_percent_is_ticks_over_the_measured_window(self):
+        """sleep 이 늦게 깨어나도 실제 경과 시간으로 나눈다. 여러 코어를 쓰면 100을 넘는다."""
+        for pct, window in ((20, 1.0), (20, 1.5), (250, 1.0), (0, 1.0)):
+            with self.subTest(pct=pct, window=window):
+                self.assertEqual(self._judge(gst_sample(pct, window)), (pct, (True, "OK")))
+
+    def test_idle_gstapp_fails_the_lower_bound(self):
+        """켜져 있지만 일하지 않는 gstApp — 수명 평균이면 한동안 하한을 넘는다."""
+        cpu, (passed, reason) = self._judge(gst_sample(0), gst_range=(5, 340))
+        self.assertEqual(cpu, 0.0)
+        self.assertFalse(passed)
+        self.assertIn("gstApp CPU 0.0% out of range [5, 340]", reason)
+
+    def test_process_name_with_spaces_and_parentheses(self):
+        sample = "\n".join(["1.00 1", stat_line(10, comm="a) S (b"), "2.00 2", stat_line(40, comm="a) S (b")])
+        self.assertEqual(self._judge(sample), (30.0, (True, "OK")))
+
+    def test_broken_sample_is_unavailable_with_a_reason(self):
+        up0, st0, up1, st1 = gst_sample(20).splitlines()
+        cases = {
+            "command failed": (None, "0 of 4 lines"),
+            "exited before the second read": ([up0, st0, up1], "3 of 4 lines"),
+            "zombie": ([up0, st0, up1, stat_line(1000, state="Z")], "exited"),
+            "pid reused": ([up0, st0, up1, stat_line(1020, start=900)], "restarted"),
+            "sleep did not run": ([up0, st0, "100.01 390.00", st1], "0.01s"),
+            "truncated stat": ([up0, st0, up1, "101 (gstApp) S 1 2"], "unreadable"),
+            "not a number": ([up0, st0, "up 1", st1], "unreadable"),
+        }
+        for name, (lines, expected) in cases.items():
+            with self.subTest(name):
+                cpu, (passed, reason) = self._judge(None if lines is None else "\n".join(lines))
+                self.assertIsNone(cpu)
+                self.assertFalse(passed)
+                self.assertIn("gstApp CPU unavailable", reason)
+                self.assertIn(expected, reason)
+
+    def test_command_measures_a_real_process(self):
+        """명령을 실제 셸에서 돌린다: 바쁜 프로세스는 값이 나오고, 도중에 끝나면 측정 실패다."""
+        def judge(script):
+            proc = subprocess.Popen(["sh", "-c", script])
+
+            def run(cmd):
+                if cmd.startswith("pgrep"):
+                    return str(proc.pid)
+                done = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                proc.poll()
+                return done.stdout.strip() if done.returncode == 0 else None
+
+            config = {"processes": {"required": ["gstApp"]}, "cpu": {"gst_range": [0, 400]}}
+            try:
+                data = ProcessCheck().collect(MagicMock(run=run), config)
+            finally:
+                proc.kill()
+                proc.wait()
+            return data["cpu"]["gstApp"], ProcessCheck().validate(data, config)
+
+        busy, verdict = judge("while :; do :; done")
+        self.assertGreater(busy, 20)
+        self.assertEqual(verdict, (True, "OK"))
+        gone, (passed, reason) = judge("exec sleep 0.3")
+        self.assertIsNone(gone)
+        self.assertFalse(passed)
+        self.assertIn("gstApp CPU unavailable", reason)
 
 
 if __name__ == "__main__":

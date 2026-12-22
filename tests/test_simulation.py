@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 from config import load_profile
 from checks.custom import CustomCommandCheck
 from checks.process import ProcessCheck
+from tests.proc_sample import gst_sample
 
 PROFILES_DIR = os.path.join(os.path.dirname(__file__), "..", "profiles")
 
@@ -161,8 +162,10 @@ class TestFaultGstAppCrash(unittest.TestCase):
         def side_effect(cmd):
             if cmd.startswith("pgrep -x"):
                 return "101" if cmd == "pgrep -x gstApp" else "102"
-            if cmd.startswith("ps -p"):
-                return "30.0" if cmd.startswith("ps -p 101 ") else "1.0"
+            if "/proc/101/stat" in cmd:
+                return gst_sample(30)
+            if cmd.startswith("ps -p 102 "):
+                return "1.0"
             return None
 
         ssh.run.side_effect = side_effect
@@ -186,8 +189,10 @@ class TestFaultHighCpu(unittest.TestCase):
         def side_effect(cmd):
             if cmd.startswith("pgrep -x"):
                 return "101" if cmd == "pgrep -x gstApp" else "102"
-            if cmd.startswith("ps -p"):
-                return "350.0" if cmd.startswith("ps -p 101 ") else "1.0"
+            if "/proc/101/stat" in cmd:
+                return gst_sample(350)
+            if cmd.startswith("ps -p 102 "):
+                return "1.0"
             return None
 
         ssh.run.side_effect = side_effect
@@ -204,8 +209,10 @@ class TestFaultHighCpu(unittest.TestCase):
         def side_effect(cmd):
             if cmd.startswith("pgrep -x"):
                 return "101" if cmd == "pgrep -x gstApp" else "102"
-            if cmd.startswith("ps -p"):
-                return "2.0" if cmd.startswith("ps -p 101 ") else "1.0"
+            if "/proc/101/stat" in cmd:
+                return gst_sample(2)
+            if cmd.startswith("ps -p 102 "):
+                return "1.0"
             return None
 
         ssh.run.side_effect = side_effect

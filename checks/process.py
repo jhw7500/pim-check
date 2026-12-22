@@ -14,6 +14,36 @@ def _parse_cpu(raw: str | None) -> float | None:
     return value if math.isfinite(value) and value >= 0 else None
 
 
+def _interval_command(pid: str) -> str:
+    """누적 CPU 시간을 1초 간격으로 두 번 읽는다. 보드에서 기다려 SSH 지연이 섞이지 않는다."""
+    sample = f"cat /proc/uptime /proc/{pid}/stat 2>/dev/null"
+    return f"{sample}; sleep 1; {sample} || true"
+
+
+def _interval_cpu(raw: str | None) -> float:
+    """두 표본 사이의 CPU 사용률(%, 코어 하나 = 100). 잴 수 없으면 이유를 담은 ValueError."""
+    lines = (raw or "").splitlines()
+    if len(lines) != 4:
+        raise ValueError(f"process exited or sample failed ({len(lines)} of 4 lines)")
+    samples = []
+    for uptime, stat in (lines[:2], lines[2:]):
+        # 프로세스 이름에 공백·괄호가 있을 수 있어 마지막 ") " 뒤(3번째 필드, state)부터 센다
+        fields = stat.rpartition(") ")[2].split()
+        try:
+            samples.append((float(uptime.split()[0]), int(fields[11]) + int(fields[12]), fields[19]))
+        except (IndexError, ValueError):
+            raise ValueError(f"unreadable sample {uptime[:40]!r} {stat[:80]!r}") from None
+        if fields[0] in ("Z", "X"):
+            raise ValueError(f"process exited (state {fields[0]})")
+    (before, old_ticks, old_start), (after, new_ticks, new_start) = samples
+    if old_start != new_start:
+        raise ValueError("process restarted during the sample")
+    if after - before < 0.5:
+        raise ValueError(f"sample window was {after - before:.2f}s")
+    # utime·stime 은 1/100초 단위(USER_HZ)라 tick/초 가 그대로 % 다
+    return round((new_ticks - old_ticks) / (after - before), 1)
+
+
 class ProcessCheck(BaseCheck):
     name = "process"
 
@@ -42,8 +72,16 @@ class ProcessCheck(BaseCheck):
             lines = result.splitlines() if result else []
             if lines:
                 running.append(proc)
-                # ps -C는 정확한 이름만 지원하므로 PID 기반으로 CPU 조회
                 pid = lines[0].strip()
+                if proc == "gstApp":
+                    # ps %cpu 는 시작 뒤 전체 평균이라, 지금 멈춰 있어도 한동안 높게 나온다
+                    try:
+                        cpu[proc] = _interval_cpu(ssh.run(_interval_command(pid)))
+                    except ValueError as exc:
+                        cpu[proc] = None
+                        cpu_errors[proc] = str(exc)
+                    continue
+                # ps -C는 정확한 이름만 지원하므로 PID 기반으로 CPU 조회
                 cpu_raw = ssh.run(f"ps -p {pid} -o %cpu= 2>/dev/null | head -1")
                 cpu[proc] = _parse_cpu(cpu_raw)
                 if cpu[proc] is None:

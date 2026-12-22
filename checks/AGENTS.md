@@ -12,7 +12,7 @@ QA 체크 모듈 디렉토리. `BaseCheck` 추상 클래스를 상속하는 13�
 |------|-------------|
 | `__init__.py` | `ALL_CHECKS` 리스트 정의 + `load_plugins()` 자동 로드. 체크 추가 시 여기에 등록 |
 | `base_check.py` | `BaseCheck` ABC — `collect(ssh, config) -> dict`, `validate(data, config) -> (bool, str)` |
-| `process.py` | `ProcessCheck` — 필수/선택 프로세스 실행 여부 + CPU 사용률 (pgrep + ps) |
+| `process.py` | `ProcessCheck` — 필수/선택 프로세스 실행 여부 + CPU 사용률 (pgrep + ps, gstApp 은 `/proc` 1초 구간) |
 | `cam_state.py` | `CamStateCheck` — `/tmp/cam_state/` 상태 파일·에러 스트릭 + BG_Check 감시자 heartbeat(`heartbeat_max_age_sec`, 기본 30s) 체크 |
 | `cam_health.py` | `CamHealthCheck` — gstApp 내장 camera-health v1 producer 스냅샷(`/run/pim-camera/gstApp.json`) 신선도 + FAIL observation |
 | `frame_flow.py` | `FrameFlowCheck` — 같은 producer 스냅샷을 `sample_sec` 간격 2회 읽어 채널별 `enc_queue_input` 증가율(fps)을 edgeconf fps·enable 과 대조. 기본 OFF(`enabled: false`), 케이스 opt-out 은 `path: null`. 과도 상태는 `NEED_FRAME_FLOW` stabilization 토큰 |

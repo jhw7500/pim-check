@@ -63,8 +63,8 @@ checks:
       - /tmp/cam_state.json
 
   cpu:
-    bg_check_max_pct: 3.0
-    gst_range: [0, 400]  # multi-core 합산 가능 (4 cores × 100%)
+    bg_check_max_pct: 3.0  # 프로세스 시작 뒤 평균 (ps)
+    gst_range: [0, 400]  # 점검 시점의 1초 구간. multi-core 합산 가능 (4 cores × 100%)
 
   thermal:
     max_temp_c: 93
