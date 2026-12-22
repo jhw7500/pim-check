@@ -160,5 +160,58 @@ class TestProcessCheckValidate(unittest.TestCase):
         self.assertIn("gstApp", reason)
 
 
+class TestProcessCheckCpuUnreadable(unittest.TestCase):
+    """CPU 를 읽지 못한 것과 실제 0% 를 구분한다 (#208)."""
+
+    def setUp(self):
+        self.check = ProcessCheck()
+        # base.yaml 기본 범위 — 하한이 0 이라 0.0 으로 바꾸면 통과해 버린다
+        self.config = {
+            "processes": {"required": ["gstApp", "BG_Check_for_pim"], "optional": ["ord"]},
+            "cpu": {"bg_check_max_pct": 3.0, "gst_range": [0, 400]},
+        }
+
+    def _judge(self, **ps_output):
+        """프로세스별 ps 출력을 정해 collect → validate 결과를 돌려준다."""
+        pids = {"gstApp": "101", "BG_Check_for_pim": "102", "ord": "103"}
+        outputs = {"gstApp": "10.0", "BG_Check_for_pim": "0.3", "ord": "0.1", **ps_output}
+
+        def run(cmd):
+            for proc, pid in pids.items():
+                if cmd == f"pgrep -x {proc}":
+                    return pid
+                if cmd.startswith(f"ps -p {pid} "):
+                    return outputs[proc]
+            raise AssertionError(cmd)
+
+        ssh = MagicMock()
+        ssh.run.side_effect = run
+        data = self.check.collect(ssh, self.config)
+        return data, self.check.validate(data, self.config)
+
+    def test_unreadable_cpu_fails_and_names_the_process(self):
+        for proc in ("gstApp", "BG_Check_for_pim"):
+            for raw in (None, "", "N/A", "nan", "inf", "-3"):
+                with self.subTest(proc=proc, raw=raw):
+                    data, (passed, reason) = self._judge(**{proc: raw})
+                    self.assertIsNone(data["cpu"][proc])
+                    self.assertFalse(passed)
+                    self.assertIn(f"{proc} CPU unavailable", reason)
+                    self.assertIn(repr(raw), reason)
+
+    def test_real_zero_and_normal_values_still_pass(self):
+        for raw in ("0.0", "2.5", " 10.0\n"):
+            with self.subTest(raw=raw):
+                data, verdict = self._judge(gstApp=raw)
+                self.assertEqual(data["cpu"]["gstApp"], float(raw))
+                self.assertEqual(verdict, (True, "OK"))
+
+    def test_unreadable_cpu_of_unjudged_process_is_ignored(self):
+        """ord 의 CPU 는 판정에 쓰지 않으므로 읽지 못해도 결과를 바꾸지 않는다."""
+        data, verdict = self._judge(ord=None)
+        self.assertIsNone(data["cpu"]["ord"])
+        self.assertEqual(verdict, (True, "OK"))
+
+
 if __name__ == "__main__":
     unittest.main()

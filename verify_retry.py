@@ -32,6 +32,9 @@ STABILIZATION_INDICATORS: tuple[str, ...] = (
     # (process 체크 실패 형식: "<proc> is not running" — 앞 공백으로 'is_not_running'
     #  같은 프로세스명과의 오매칭 방지)
     " is not running",
+    # CPU 를 읽지 못함(명령 실패, 조회 사이 프로세스 종료) — 이탈이 아니라 아직 재지 못한
+    # 것이라 재시도한다. 계속 못 읽으면 재시도 소진 후 fail 로 남는다 (checks/process.py).
+    " CPU unavailable",
     # 부팅 경계 직후 파일이 아직 finalize 되지 않아 ffprobe 가 메타데이터를 읽지 못하는
     # 경우 — 녹화가 완성된 뒤 재시도하면 해소된다.
     "FAIL:NO_BR",   # bitrate 측정 불가 (파일 미완성)

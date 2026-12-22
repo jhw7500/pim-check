@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from checks.custom import CustomCommandCheck
+from checks.process import ProcessCheck
 from engine import Engine
 from verify_retry import run_verify_with_retry
 
@@ -43,6 +44,16 @@ def _thermal(temp: int | None = None) -> dict:
 
 def _snap(ch0: str = "OK", ch1: str = "OK", temp: int | None = None) -> list:
     return [_thermal(temp), _custom(ch0, ch1)]
+
+
+def _process(cpu: str | None = "0.3") -> dict:
+    """process 결과 — ps 출력으로 실제 collect·validate 를 거쳐 reason 을 만든다."""
+    config = {"processes": {"required": ["BG_Check_for_pim"]}}
+    ssh = MagicMock()
+    ssh.run.side_effect = lambda cmd: "102" if cmd.startswith("pgrep") else cpu
+    data = ProcessCheck().collect(ssh, config)
+    passed, reason = ProcessCheck().validate(data, config)
+    return {"name": "process", "passed": passed, "reason": reason, "data": data}
 
 
 def _run(monitor_snaps: list, retry_snaps: list, *, until_pass: bool = False):
@@ -149,6 +160,32 @@ def test_until_pass_waits_through_no_file_instead_of_stable_fail_exit():
     )
     assert _failed(results) == {}
     assert calls == 4
+
+
+# ── CPU 를 읽지 못한 것은 이탈이 아니라 '아직 재지 못함' (#208) ─────────────
+
+@pytest.mark.parametrize("raw", [None, ""])
+def test_post_pass_unreadable_cpu_recovers_by_retry(raw):
+    """통과 뒤 표본 하나에서 CPU 를 못 읽어도(명령 실패·pid 소멸) retry 에서 읽히면 통과한다."""
+    results, calls = _run([[_process()], [_process(raw)], [_process()]], [[_process()]])
+    assert _failed(results) == {}
+    assert calls == 4  # monitor 3 + retry 1
+
+
+def test_unreadable_cpu_that_persists_stays_failed():
+    """retry 를 다 써도 못 읽으면 실패로 남는다."""
+    results, calls = _run([[_process("")]], [[_process("")], [_process("")]])
+    assert "BG_Check_for_pim CPU unavailable" in _failed(results)["process"]["reason"]
+    assert calls == 3  # monitor 1 + retry 2
+
+
+def test_post_pass_cpu_over_limit_is_still_pinned():
+    """실제로 잰 상한 초과는 이탈이라 다른 항목의 retry 로 지워지지 않는다."""
+    results, _calls = _run(
+        [[_process(), _custom()], [_process("9.0"), _custom(ch1="FAIL:NO_BR")]],
+        [[_process(), _custom()]],
+    )
+    assert "CPU 9.0% > max 3.0%" in _failed(results)["process"]["reason"]
 
 
 # ── 기존 동작 보존 ─────────────────────────────────────────────────

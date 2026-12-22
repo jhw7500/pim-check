@@ -159,17 +159,17 @@ class TestFaultGstAppCrash(unittest.TestCase):
         ssh = MagicMock()
 
         def side_effect(cmd):
-            if "pgrep -x" in cmd:
-                return "123"
-            if "ps -C" in cmd:
-                return "30.0"
+            if cmd.startswith("pgrep -x"):
+                return "101" if cmd == "pgrep -x gstApp" else "102"
+            if cmd.startswith("ps -p"):
+                return "30.0" if cmd.startswith("ps -p 101 ") else "1.0"
             return None
 
         ssh.run.side_effect = side_effect
         config = self.profile["checks"]
         data = self.check.collect(ssh, config)
         passed, reason = self.check.validate(data, config)
-        self.assertTrue(passed)
+        self.assertTrue(passed, reason)
 
 
 class TestFaultHighCpu(unittest.TestCase):
@@ -180,16 +180,14 @@ class TestFaultHighCpu(unittest.TestCase):
         self.check = ProcessCheck()
 
     def test_gst_cpu_over_range_fails(self):
-        """gstApp CPU 95% > max 80% → FAIL"""
+        """gstApp CPU 350% > max 320% → FAIL"""
         ssh = MagicMock()
 
         def side_effect(cmd):
-            if "pgrep -x" in cmd:
-                return "123"
-            if "ps -C gstApp" in cmd:
-                return "95.0"
-            if "ps -C" in cmd:
-                return "1.0"
+            if cmd.startswith("pgrep -x"):
+                return "101" if cmd == "pgrep -x gstApp" else "102"
+            if cmd.startswith("ps -p"):
+                return "350.0" if cmd.startswith("ps -p 101 ") else "1.0"
             return None
 
         ssh.run.side_effect = side_effect
@@ -197,19 +195,17 @@ class TestFaultHighCpu(unittest.TestCase):
         data = self.check.collect(ssh, config)
         passed, reason = self.check.validate(data, config)
         self.assertFalse(passed)
-        self.assertIn("gstApp", reason)
+        self.assertIn("gstApp CPU 350.0% out of range", reason)
 
     def test_gst_cpu_under_range_fails(self):
-        """gstApp CPU 2% < min 10% → FAIL"""
+        """gstApp CPU 2% < min 20% → FAIL"""
         ssh = MagicMock()
 
         def side_effect(cmd):
-            if "pgrep -x" in cmd:
-                return "123"
-            if "ps -C gstApp" in cmd:
-                return "2.0"
-            if "ps -C" in cmd:
-                return "1.0"
+            if cmd.startswith("pgrep -x"):
+                return "101" if cmd == "pgrep -x gstApp" else "102"
+            if cmd.startswith("ps -p"):
+                return "2.0" if cmd.startswith("ps -p 101 ") else "1.0"
             return None
 
         ssh.run.side_effect = side_effect
@@ -217,7 +213,7 @@ class TestFaultHighCpu(unittest.TestCase):
         data = self.check.collect(ssh, config)
         passed, reason = self.check.validate(data, config)
         self.assertFalse(passed)
-        self.assertIn("gstApp", reason)
+        self.assertIn("gstApp CPU 2.0% out of range", reason)
 
 
 if __name__ == "__main__":
