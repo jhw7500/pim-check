@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import sys
+import traceback
 
 
 def _install_graceful_exit_handlers() -> None:
@@ -201,11 +202,12 @@ def _run_plan(args) -> int:
     """--plan {name} 실행 — plan-driven case 순차 실행 + gate 평가 + reports 출력.
 
     Phase 3 통합: load_plan → execute_plan → load_baseline → evaluate_gate → render_reports.
-    Exit code: 0=PASS, 1=FAIL, 2=WARN, 3=plan lint/실행 에러.
+    Exit code: 0=PASS, 1=FAIL, 2=WARN, 3=plan lint/실행 에러, 4=recovery unverified.
     """
     from plan import (
-        MixedTargetError, load_plan, execute_plan, load_baseline, evaluate_gate,
-        render_reports, plan_runtime_profile,
+        MixedTargetError, RecoveryUnverifiedError, load_plan, execute_plan,
+        load_baseline, evaluate_gate, render_reports, plan_runtime_profile,
+        has_unverified_recovery,
     )
     from setup import SetupManager
     from engine import Engine
@@ -425,18 +427,30 @@ def _run_plan(args) -> int:
             _safe(sess.emit_fail, "plan", f"plan rejected: {exc}")
         print(f"ERROR: {exc}")
         return 3
+    except RecoveryUnverifiedError as exc:
+        # 1로 끝나면 연속 실행 스크립트가 다음 plan 을 시작한다(#211).
+        traceback.print_exc()
+        print(f"ERROR: {exc}; recovery unverified")
+        return EXIT_RECOVERY_UNVERIFIED
     finally:
         if sess is not None:
             _safe(sess.emit_run_end, completed_cases=_stats["completed"],
                   pass_count=_stats["pass"], fail_count=_stats["fail"])
             _safe(sess.__exit__, None, None, None)
 
-    # Gate 평가
-    gate_result = evaluate_gate(plan, executions, baseline=baseline)
+    recovery_unverified = has_unverified_recovery(executions)
+    try:
+        # Gate 평가
+        gate_result = evaluate_gate(plan, executions, baseline=baseline)
 
-    # Reports 출력
-    written = render_reports(plan, executions, gate_result,
-                             host=host_for_meta, base_path=project_root)
+        # Reports 출력
+        written = render_reports(plan, executions, gate_result,
+                                 host=host_for_meta, base_path=project_root)
+    except Exception as exc:
+        if not recovery_unverified:
+            raise
+        print(f"ERROR: reporting failed after unverified recovery: {exc}")
+        return EXIT_RECOVERY_UNVERIFIED
 
     # 종합 출력
     if not args.quiet:
@@ -461,7 +475,10 @@ def _run_plan(args) -> int:
                 err = f" ({e.error})" if e.error else ""
                 print(f"  [{e.section}] {e.case_name}{err}")
 
-    # Exit code 매핑
+    # Exit code 매핑 — 복구 미확인은 일반 FAIL 과 구분한다. 연속 실행 스크립트가 이 코드로 멈춘다.
+    if recovery_unverified:
+        print("STOP: recovery unverified; check the board before running anything else on it.")
+        return EXIT_RECOVERY_UNVERIFIED
     verdict_to_exit = {"PASS": 0, "FAIL": 1, "WARN": 2}
     return verdict_to_exit.get(gate_result.verdict, 1)
 

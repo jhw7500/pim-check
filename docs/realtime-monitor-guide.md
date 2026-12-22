@@ -41,7 +41,8 @@ python3 pim_web_viewer.py            # http://localhost:8077
 ```
 
 보드 점유로 인한 exit 4는 의도된 동작이다. lease를 우회해 재시도하지 말고
-`jhw-control board status pim`으로 상태를 확인한다.
+`jhw-control board status pim`으로 상태를 확인한다. 테스트가 시작된 뒤 exit 4로
+끝났다면 보드 복구를 확인하지 못한 것이다. 보드를 확인하기 전에는 다시 실행하지 않는다.
 
 ### 2-B. 웹 제어판에서 직접 시작 (공유 보드에서는 사용 금지)
 

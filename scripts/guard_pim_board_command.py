@@ -18,8 +18,6 @@ HARDWARE_RUNNERS = {
     "run_comprehensive_verify.py",
     "run_bps_quick.py",
     "run_smart_verify.py",
-    "run_channel_verify.py",
-    "run_failed_retry.py",
     "test_vflip_frame_compare.sh",
 }
 HARDWARE_RUNNER_MODULES = {

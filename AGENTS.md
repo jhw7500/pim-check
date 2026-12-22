@@ -111,6 +111,8 @@ CLI (pim_check.py)
   `scripts/with_pim_board.sh` with an explicit `--for`/`--until` and `--purpose`.
 - Do not use `board wait`, retry loops, `|| true`, or direct `jhw-control board
   acquire`; a busy board is a visible failure (exit 4).
+- `pim_check.py` also exits 4 when board recovery is unverified; check the board
+  before running anything else on it. A lease failure prints no `pim_check.py` output.
 - Read-only commands such as `--list-plans`, history/report rendering, lint, and
   result comparison do not need the board lease.
 - The lease is advisory and issue #108 does not retrofit the persistent web

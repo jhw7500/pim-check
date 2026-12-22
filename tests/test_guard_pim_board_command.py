@@ -134,8 +134,6 @@ def test_guard_allows_hw_gate_main_alias_local_or_wrapped_commands(
         "python3 run_comprehensive_verify.py",
         "python3 run_bps_quick.py",
         "python3 run_smart_verify.py",
-        "python3 run_channel_verify.py",
-        "python3 run_failed_retry.py",
         "echo precheck && python3 pim_check.py --plan nightly",
         "echo precheck\npython3 pim_check.py --plan nightly",
         "env -i python3 pim_check.py --plan smoke",

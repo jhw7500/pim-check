@@ -381,9 +381,10 @@ scripts/with_pim_board.sh --for 3h --purpose "manual comprehensive" -- \
 | Code | 의미 |
 |------|------|
 | 0 | PASS (모든 case 통과 + warning 없음) |
-| 1 | FAIL (regressions 또는 threshold 미달) |
+| 1 | FAIL (regressions 또는 threshold 미달), 또는 실행 중 예외 |
 | 2 | WARN (통과지만 known_issue 발생) |
-| 3 | plan lint 실패 / 파일 없음 / 실행 자체 에러 |
+| 3 | plan lint 실패 / 파일 없음 / 시작 전 거부 |
+| 4 | 보드 복구를 확인하지 못함. 보드를 확인하기 전에는 다음 plan을 실행하지 않는다. 보드를 점유하지 못했을 때도 4지만, 그때는 `pim_check.py`가 시작되지 않아 출력이 없다 |
 
 ### Plan YAML 구조 (요약)
 
@@ -423,9 +424,9 @@ reports:
 | `run_comprehensive_verify.py` (368줄) | `--plan comprehensive` | 96 → 18 cases (multi-channel 단축, 4x 시간 절감). 동등성 검증: `scripts/equivalence_check.py + comprehensive_mapping.json`. |
 | `run_smart_verify.py` (668줄) | (v1.2 예정) | 9 combos × A/B 패턴은 case schema 확장 필요. 현 multi case가 부분 coverage. |
 | `run_mixed_combo_verify.py` (315줄) | `--plan mixed_combo` | 부분 마이그레이션 — full mixed-combo는 case schema 확장으로 v1.2. |
-| `run_channel_verify.py` (160줄) | `--plan channel_verify` | 32개 1:1 매핑 (vflip + ae 토글). |
+| `run_channel_verify.py` (삭제됨) | `--plan channel_verify` | 32개 1:1 매핑 (vflip + ae 토글). |
 | `run_bps_quick.py` (호환 entry point) | `hw-verify-plan.yml`에서 `inputs.plan=bps_quick`일 때 직접 호출 | `hw_gate`의 결정적 BPS transaction을 사용한다. 각 setpoint는 적용 → 재부팅 → 측정 → 정확한 snapshot 복원 → 재부팅·hash 검증을 거치며, 결과는 committed baseline으로 중앙 평가된다. `pim_check.py --plan bps_quick`에는 이 호환 runner dispatch가 없다. |
-| `run_failed_retry.py` (139줄) | `--retry-failed` (v1.1 예정) | retry는 plan보다 CLI 플래그로 표현이 자연스러움. |
+| `run_failed_retry.py` (삭제됨) | `--retry-failed` (v1.1 예정) | retry는 plan보다 CLI 플래그로 표현이 자연스러움. |
 
 **마이그레이션 검증 워크플로우**:
 

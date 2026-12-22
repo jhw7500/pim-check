@@ -34,6 +34,15 @@ MAIN_LOG=$SESSION_DIR/main.log
 
 log() { echo "[$(date -Iseconds)] $*" | tee -a "$MAIN_LOG"; }
 
+# 0=PASS 1=FAIL 2=WARN 3=실행 전 거부만 다음으로 넘어간다. 4 는 보드 복구 미확인이고,
+# 그 밖의 코드는 plan 이 중단돼 복구를 확인했다는 근거가 없다.
+stop_unless_finished() {
+    case "$2" in 0|1|2|3) return 0 ;; esac
+    log "STOP: [$1] exit=$2 — board recovery not confirmed; no further plan was started. Check the board first."
+    echo "STOPPED plan=$1 exit=$2" > /tmp/pim-check-auto-chain-done.flag
+    exit "$2"
+}
+
 # Refuse a legacy unwrapped process instead of consuming this lease waiting for it.
 log "=== auto_chain session $SESSION_TS started ==="
 if pgrep -f "pim_check.py.*--plan" > /dev/null 2>&1; then
@@ -51,6 +60,7 @@ for plan in "${PLANS[@]}"; do
     EXIT=$?
     DUR=$(( $(date +%s) - START ))
     log "[$plan] DONE exit=$EXIT dur=${DUR}s"
+    stop_unless_finished "$plan" "$EXIT"
 done
 
 log "=== auto_chain complete ==="
