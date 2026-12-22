@@ -405,3 +405,105 @@ def test_restore_executes_verified_copy_against_local_files(tmp_path, monkeypatc
         with pytest.raises(RuntimeError, match="restore"):
             mgr.restore(str(target))
         assert target.read_bytes() == changed
+
+
+BOTH_CHANGED = {"edgeconf_changes": {".a": 2}, "ord_vcm_changes": {".b": 2},
+                "reboot_after": True}
+
+
+def _mgr_after_setup(*, edge_differs=True, ord_differs=True):
+    """Run the real run_setup with only the file access replaced."""
+    mgr = _mgr()
+    mgr._local0_log = MagicMock()
+    mgr.reset_and_wait = MagicMock()
+    differs = {EDGECONF_PATH: edge_differs, ORD_VCM_PATH: ord_differs}
+    mgr.check_current = lambda changes, path=EDGECONF_PATH: not differs[path]
+    mgr.backup = MagicMock(return_value=True)
+    mgr.apply_changes = MagicMock()
+    mgr.ssh.run.return_value = ORIGINAL_CONFIG_B64
+    assert mgr.run_setup(BOTH_CHANGED) is True
+    mgr.reset_and_wait.reset_mock()
+    mgr.ssh.run.reset_mock()
+    return mgr
+
+
+@pytest.mark.parametrize("changed,unchanged", [
+    (EDGECONF_PATH, ORD_VCM_PATH), (ORD_VCM_PATH, EDGECONF_PATH)])
+def test_teardown_restores_only_the_file_that_setup_changed(changed, unchanged):
+    mgr = _mgr_after_setup(edge_differs=changed == EDGECONF_PATH,
+                           ord_differs=changed == ORD_VCM_PATH)
+    mgr.ssh.run.side_effect = lambda command, **kwargs: (
+        "OK" if changed in command else "")      # the other file has no backup
+
+    mgr.run_teardown(BOTH_CHANGED, {})
+
+    commands = [call.args[0] for call in mgr.ssh.run.call_args_list]
+    assert any(changed in command for command in commands)
+    assert not any(unchanged in command for command in commands)
+    mgr.reset_and_wait.assert_called_once()
+
+
+def test_changed_file_without_snapshot_still_needs_a_verified_backup():
+    mgr = _mgr_after_setup()
+    del mgr._config_snapshots[ORD_VCM_PATH]
+    mgr.restore_from_snapshot = lambda path: path == EDGECONF_PATH
+    mgr.ssh.run.return_value = ""
+
+    with pytest.raises(RuntimeError, match=ORD_VCM_PATH):
+        mgr.run_teardown(BOTH_CHANGED, {})
+    mgr.reset_and_wait.assert_not_called()
+
+
+@pytest.mark.parametrize("broken", [
+    [EDGECONF_PATH], [ORD_VCM_PATH], [EDGECONF_PATH, ORD_VCM_PATH]])
+def test_one_failed_restore_does_not_skip_the_other_file(broken):
+    mgr = _mgr_after_setup()
+    attempted = []
+
+    def restore_conf(path):
+        attempted.append(path)
+        if path in broken:
+            raise TimeoutError("ssh timeout")
+
+    mgr._restore_conf = restore_conf
+    with pytest.raises(RuntimeError) as caught:
+        mgr.run_teardown(BOTH_CHANGED, {})
+
+    assert attempted == [EDGECONF_PATH, ORD_VCM_PATH]
+    for path in (EDGECONF_PATH, ORD_VCM_PATH):
+        assert (path in str(caught.value)) == (path in broken)
+    mgr.reset_and_wait.assert_not_called()
+
+
+@pytest.mark.parametrize("restore_ok", [True, False])
+def test_failed_fault_recovery_is_reported_after_the_config_restore(restore_ok):
+    mgr = _mgr_after_setup()
+    mgr.ssh.run.return_value = "FAIL"            # recovery postcondition
+    restored = []
+
+    def restore_conf(path):
+        if not restore_ok:
+            raise RuntimeError("no usable copy")
+        restored.append(path)
+
+    mgr._restore_conf = restore_conf
+    with pytest.raises(RuntimeError, match="fault recovery postcondition failed") as caught:
+        mgr.run_teardown(BOTH_CHANGED, {
+            "recovery_command": "recover", "recovery_verify_command": "check"})
+
+    assert restored == ([EDGECONF_PATH, ORD_VCM_PATH] if restore_ok else [])
+    assert mgr.reset_and_wait.call_count == int(restore_ok)
+    assert ("no usable copy" in str(caught.value)) is not restore_ok
+
+
+def test_reboot_failure_keeps_the_fault_recovery_error():
+    mgr = _mgr_after_setup()
+    mgr.ssh.run.return_value = "FAIL"
+    mgr._restore_conf = MagicMock()
+    mgr.reset_and_wait.side_effect = TimeoutError("reboot did not return")
+
+    with pytest.raises(RuntimeError) as caught:
+        mgr.run_teardown(BOTH_CHANGED, {
+            "recovery_command": "recover", "recovery_verify_command": "check"})
+    assert "fault recovery postcondition failed" in str(caught.value)
+    assert "reboot did not return" in str(caught.value)

@@ -873,6 +873,8 @@ def _main_run(args) -> int:
                 if r["results"]:
                     append_result(r["results"], r["case"], r["host"], r["collected"], r["total"], report_dir)
 
+        if any(r.get("recovery_unverified") for r in results):
+            return EXIT_RECOVERY_UNVERIFIED
         all_ok = all(r["status"] in ("PASS", "WARN") for r in results)
         return 0 if all_ok else 1
 

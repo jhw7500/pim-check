@@ -274,6 +274,70 @@ class TestRunOnTarget(unittest.TestCase):
             mock_mgr.run_teardown.assert_called_once()
 
 
+class TestRecoveryUnverifiedReporting(unittest.TestCase):
+    """복구 미확인은 이유·이미 모은 검사 결과·종료 코드로 드러나야 한다."""
+
+    def _run(self, engine_error=None):
+        from unittest.mock import MagicMock, patch
+        from parallel import run_on_target
+
+        engine = MagicMock()
+        engine.run_snapshot.return_value = [
+            {"name": "cpu", "passed": False, "reason": "spike"},
+            {"name": "mem", "passed": True, "reason": "OK"},
+        ]
+        engine.run_snapshot.side_effect = engine_error
+        mgr = MagicMock()
+        mgr.run_setup.return_value = True
+        mgr.run_teardown.side_effect = RuntimeError("gstApp is not running")
+        ssh = MagicMock()
+        ssh.check_connectivity.return_value = True
+        profile = {"target": {}, "monitor": {"duration_sec": 0},
+                   "setup": {"reboot_after": True}}
+        with patch("parallel.SshClient", return_value=ssh), \
+             patch("parallel.Engine", return_value=engine), \
+             patch("parallel.SetupManager", return_value=mgr), \
+             patch("parallel.load_profile", return_value=profile):
+            return run_on_target("board.invalid", "root", "root", "case", 0)
+
+    def test_collected_results_survive_a_failed_cleanup(self):
+        result = self._run()
+        self.assertTrue(result["recovery_unverified"])
+        self.assertEqual([(r["name"], r["passed"]) for r in result["results"]],
+                         [("cpu", False), ("mem", True), ("teardown_recovery", False)])
+        self.assertEqual((result["collected"], result["total"]), (1, 1))
+
+    def test_execution_error_is_not_hidden_by_the_cleanup_error(self):
+        result = self._run(engine_error=RuntimeError("collection interrupted"))
+        self.assertIn("gstApp is not running", result["error"])
+        self.assertIn("collection interrupted", result["error"])
+
+    def test_summary_shows_the_reason_for_each_host(self):
+        text = format_parallel_results([
+            self._run(),
+            {"host": "other.invalid", "case": "case", "status": "ERROR: boom",
+             "results": [], "collected": 0, "total": 0},
+        ])
+        self.assertIn("board.invalid (case): ERROR - FAULT_RECOVERY_UNVERIFIED: "
+                      "gstApp is not running", text)
+        self.assertIn("other.invalid (case): ERROR: boom", text)
+
+    def test_cli_exit_code_separates_unknown_recovery_from_a_failure(self):
+        from unittest.mock import patch
+        import pim_check
+
+        args = pim_check.parse_args(["--parallel", "--targets", "a.invalid,b.invalid"])
+        ok = {"host": "a.invalid", "case": None, "status": "PASS",
+              "results": [], "collected": 1, "total": 1}
+        unknown = {**ok, "host": "b.invalid", "status": "ERROR",
+                   "recovery_unverified": True, "error": "FAULT_RECOVERY_UNVERIFIED: x"}
+        failed = {**ok, "host": "b.invalid", "status": "FAIL"}
+        for second, code in ((unknown, 4), (failed, 1), (ok, 0)):
+            with patch("parallel.run_parallel", return_value=[ok, second]):
+                self.assertEqual(pim_check._main_run(args), code, second["status"])
+
+
+
 class TestRunParallel(unittest.TestCase):
     def test_run_parallel_aggregates_results(self):
         """ThreadPoolExecutor로 여러 호스트 동시 실행 + 결과 집계 (line 147-171)."""

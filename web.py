@@ -544,6 +544,9 @@ function runLiveSelected() {{
   log.style.display = 'block';
   log.innerHTML = '<div style="color:#60a5fa">Running ' + cases.length + ' cases sequentially...</div>';
   let idx = 0;
+  function stopQueue(why) {{
+    log.innerHTML += '<div style="color:#ef4444;font-weight:bold;margin-top:8px">Stopped: ' + why + '. ' + (cases.length - idx - 1) + ' cases not started</div>';
+  }}
   function runNext() {{
     if (idx >= cases.length) {{
       log.innerHTML += '<div style="color:#22c55e;font-weight:bold;margin-top:8px">All ' + cases.length + ' cases complete</div>';
@@ -554,9 +557,10 @@ function runLiveSelected() {{
     log.innerHTML += '<div style="color:#60a5fa;margin-top:6px">--- ' + c + ' ---</div>';
     const es = new EventSource('/api/stream?case=' + c + '&host=' + host);
     es.addEventListener('check_result', e => {{ const d = JSON.parse(e.data); const col = d.passed ? '#22c55e' : d.known_issue ? '#fbbf24' : '#ef4444'; log.innerHTML += '<div style="color:' + col + '">  ' + (d.passed?'PASS':'FAIL') + ' ' + d.check + ' (' + d.duration_ms + 'ms)</div>'; log.scrollTop = log.scrollHeight; }});
-    es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const col = d.status === 'PASS' ? '#22c55e' : '#ef4444'; log.innerHTML += '<div style="color:' + col + '">  Result: ' + d.status + ' (' + d.passed + '/' + d.total + ')</div>'; es.close(); idx++; runNext(); }});
+    es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const col = d.status === 'PASS' ? '#22c55e' : '#ef4444'; log.innerHTML += '<div style="color:' + col + '">  Result: ' + d.status + ' (' + d.passed + '/' + d.total + ')</div>'; es.close(); if (d.recovery_unverified) {{ stopQueue('board recovery unverified'); return; }} idx++; runNext(); }});
     es.addEventListener('error', e => {{ try {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#ef4444">  ERROR: ' + d.message + '</div>'; }} catch(ex) {{}} }});
-    es.onerror = () => {{ es.close(); idx++; runNext(); }};
+    // 서버가 보낸 error 이벤트에는 data 가 있고, 그 뒤에 정리와 done 이 이어진다.
+    es.onerror = e => {{ if (e.data !== undefined) return; es.close(); stopQueue('connection lost, board state unknown'); }};
   }}
   runNext();
 }}
@@ -607,7 +611,7 @@ function runLive() {{
   es.addEventListener('warning', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#fbbf24">WARNING: ' + d.message + '</div>'; }});
   es.addEventListener('error', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#ef4444">ERROR: ' + d.message + '</div>'; }});
   es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const c = d.status === 'PASS' ? '#22c55e' : d.status === 'WARN' ? '#fbbf24' : '#ef4444'; log.innerHTML += '<div style="color:' + c + ';font-weight:bold;margin-top:8px">' + d.message + '</div>'; es.close(); setTimeout(() => location.reload(), 3000); }});
-  es.onerror = () => {{ log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
+  es.onerror = e => {{ if (e.data !== undefined) return; log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
   setInterval(() => {{ log.scrollTop = log.scrollHeight; }}, 500);
 }}
 
@@ -828,7 +832,7 @@ def _build_case_detail_html(case_name: str) -> str:
     es.addEventListener('warning', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#fbbf24">WARNING: ' + d.message + '</div>'; }});
     es.addEventListener('error', e => {{ const d = JSON.parse(e.data); log.innerHTML += '<div style="color:#ef4444">ERROR: ' + d.message + '</div>'; }});
     es.addEventListener('done', e => {{ const d = JSON.parse(e.data); const c = d.status === 'PASS' ? '#22c55e' : d.status === 'WARN' ? '#fbbf24' : '#ef4444'; log.innerHTML += '<div style="color:' + c + ';font-weight:bold;margin-top:8px">' + d.message + '</div>'; es.close(); setTimeout(() => location.reload(), 3000); }});
-    es.onerror = () => {{ log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
+    es.onerror = e => {{ if (e.data !== undefined) return; log.innerHTML += '<div style="color:#ef4444">Connection lost</div>'; es.close(); }};
     log.scrollTop = log.scrollHeight;
     setInterval(() => {{ log.scrollTop = log.scrollHeight; }}, 500);
   }}

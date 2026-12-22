@@ -506,6 +506,9 @@ class SetupManager:
         # 중단시키지 않지만, plan 캠페인 복원이 "이 파일의 기준선은 밀렸을 수
         # 있다" 를 판정하려면 실패 사실이 인스턴스에 남아야 한다.
         self._snapshot_failures: set[str] = set()
+        # 이번 setup 이 실제로 쓰기를 시도한 설정 파일. 값이 이미 같아 건너뛴
+        # 파일은 넣지 않는다.
+        self._changed_conf_paths: set[str] = set()
 
     def _backup_path(self, conf_path: str) -> str:
         """conf_path에 대응하는 backup 경로 (보드 fw config_guard.sh 인식)."""
@@ -1368,6 +1371,7 @@ class SetupManager:
         self._ae_match_at = None    # 이번 setup 의 AE 정착 타이머 초기화
         self._config_snapshots = {}  # 이번 setup 의 복원 원본 (이전 케이스 잔존 제거)
         self._snapshot_failures = set()  # 이번 setup 의 스냅샷 실패 (#82)
+        self._changed_conf_paths = set()
         edge_changes = setup_config.get("edgeconf_changes", {})
         ord_changes = setup_config.get("ord_vcm_changes", {})
         inject = setup_config.get("inject_command")
@@ -1438,6 +1442,7 @@ class SetupManager:
                     raise RuntimeError("strict camera edgeconf backup failed")
                 return False
             self._setup_mutation_attempted = True
+            self._changed_conf_paths.add(EDGECONF_PATH)
             self.apply_changes(edge_changes, EDGECONF_PATH)
 
         if ord_changes and not ord_match:
@@ -1455,6 +1460,7 @@ class SetupManager:
                     raise RuntimeError("ord_vcm backup failed after edgeconf was changed")
                 return False
             self._setup_mutation_attempted = True
+            self._changed_conf_paths.add(ORD_VCM_PATH)
             self.apply_changes(ord_changes, ORD_VCM_PATH)
 
         self._local0_log("setup APPLIED — issuing reboot")
@@ -1514,14 +1520,29 @@ class SetupManager:
                 f"teardown RESTORE via board .bak (no snapshot) — {conf_path}")
         self.restore(conf_path)
 
-    def adopt_snapshots(self, snapshots: dict) -> None:
+    def adopt_snapshots(self, snapshots: dict, changed_paths=()) -> None:
         """다른 매니저가 찍은 복원 원본을 물려받는다.
 
         plan 은 케이스마다 teardown 하지 않고 캠페인 끝에서 한 번만 정리하므로,
         마지막 케이스의 매니저가 들고 있는 스냅샷(= 마지막 케이스 **직전** 상태)이
         아니라 **캠페인 시작 전** 상태로 되돌려야 한다 (pim-check#68).
+
+        changed_paths 는 캠페인이 바꿨지만 스냅샷을 찍지 못한 파일을 더한다.
         """
         self._config_snapshots = dict(snapshots)
+        self._changed_conf_paths = set(snapshots) | set(changed_paths)
+
+    def _paths_to_restore(self, declared: list[str]) -> list[str]:
+        """설정에 적힌 파일 중 실제로 바뀐 파일만 고른다.
+
+        바꾸지 않은 파일은 되돌릴 원본이 없다. 그 파일의 보드 `.bak` 이 없거나
+        오래됐다고 해서 바꾼 파일의 복원과 재부팅까지 막으면 안 된다.
+        """
+        changed = (self._changed_conf_paths
+                   or set(self._config_snapshots) | self._snapshot_failures)
+        if not changed:
+            return declared  # run_setup 기록이 없으면 적힌 대로 복원한다
+        return [path for path in declared if path in changed]
 
     def _clear_readiness(self) -> None:
         """readiness 기대값을 비운다 — `_stabilize_stages()` 가 ssh 만 남게 된다.
@@ -1578,43 +1599,74 @@ class SetupManager:
             return
 
         # 1) recovery_command 우선 실행 (fault 해제)
+        # 해제 실패는 끝에서 알린다. 여기서 바로 멈추면 바꾼 설정이 복원되지 않고,
+        # 호스트 메모리에만 있는 원본도 프로세스와 함께 사라진다.
+        recovery_error: Exception | None = None
         if recovery:
             self._local0_log("teardown RECOVERY — clearing fault")
-            self._exec_commands(recovery, "RECOVERY")
-            # Command output/exit is not proof that the injected fault is cleared.
-            if recovery_verify:
-                observed = self._setup_run(recovery_verify)
-                if not isinstance(observed, str) or observed.strip() != "OK":
-                    self._local0_log("teardown RECOVERY VERIFY FAILED — manual intervention required")
-                    raise RuntimeError(
-                        f"fault recovery postcondition failed: {observed!r}")
-                self._local0_log("teardown RECOVERY VERIFIED — postcondition OK")
+            try:
+                self._exec_commands(recovery, "RECOVERY")
+                # Command output/exit is not proof that the injected fault is cleared.
+                if recovery_verify:
+                    observed = self._setup_run(recovery_verify)
+                    if not isinstance(observed, str) or observed.strip() != "OK":
+                        raise RuntimeError(
+                            f"fault recovery postcondition failed: {observed!r}")
+                    self._local0_log("teardown RECOVERY VERIFIED — postcondition OK")
+            except Exception as exc:
+                recovery_error = exc
+                self._local0_log("teardown RECOVERY VERIFY FAILED — manual intervention required")
 
-        # 2) inject-only 모드 (edge/ord 변경 없음)이면 여기서 종료
-        if not edge_changes and not ord_changes:
-            self._local0_log("teardown DONE — inject-only recovery")
+        # 2) 되돌릴 설정이 없으면 여기서 종료
+        declared = ([EDGECONF_PATH] if edge_changes else []) + (
+            [ORD_VCM_PATH] if ord_changes else [])
+        paths = self._paths_to_restore(declared)
+        if not paths:
+            if recovery_error is not None:
+                raise recovery_error
+            self._local0_log("teardown DONE — no config to restore")
             return
 
         self._local0_log(
-            f"teardown START — restore edge={bool(edge_changes)} ord={bool(ord_changes)}"
+            f"teardown START — restore edge={EDGECONF_PATH in paths} ord={ORD_VCM_PATH in paths}"
         )
 
         # 호스트 스냅샷 우선 — 보드 .bak 은 재부팅 때 config_guard 가 케이스 설정으로
         # 덮어쓸 수 있다 (pim-check#65). .bak 폴백도 원본/복원 결과 검증을
         # 통과해야 하며, 실패하면 아래 reset/reboot까지 진행하지 않는다.
-        if edge_changes:
-            self._restore_conf(EDGECONF_PATH)
-        if ord_changes:
-            self._restore_conf(ORD_VCM_PATH)
+        # 한 파일이 실패해도 나머지는 복원한다.
+        restore_errors: dict[str, Exception] = {}
+        for path in paths:
+            try:
+                self._restore_conf(path)
+            except Exception as exc:
+                restore_errors[path] = exc
+        if restore_errors:
+            failed = ", ".join(restore_errors)
+            self._local0_log(f"teardown RESTORE FAILED — {failed}; reboot skipped")
+            causes = list(restore_errors.values())
+            if recovery_error is not None:
+                causes.insert(0, recovery_error)
+            raise RuntimeError(
+                f"config restore failed for {failed}: "
+                + "; ".join(str(cause) for cause in causes)) from causes[-1]
 
         self._local0_log("teardown RESTORED — issuing reboot")
 
         if setup_config.get("reboot_after", False):
             reset_mode = setup_config.get("reset_mode", "reboot")
-            self.reset_and_wait(
-                reset_mode,
-                20,
-                ord_changed=bool(ord_changes),
-                source_changed=bool(edge_changes),
-            )
+            try:
+                self.reset_and_wait(
+                    reset_mode,
+                    20,
+                    ord_changed=bool(ord_changes),
+                    source_changed=bool(edge_changes),
+                )
+            except Exception as exc:
+                if recovery_error is None:
+                    raise
+                raise RuntimeError(f"{recovery_error}; {exc}") from exc
             self._local0_log("teardown DONE — back online")
+
+        if recovery_error is not None:
+            raise recovery_error

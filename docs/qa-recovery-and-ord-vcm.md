@@ -5,6 +5,7 @@
 장애 해제 명령의 실행 결과만으로 복구 성공을 판정하지 않는다.
 프로파일에 recovery_verify_command가 있으면 정확한 OK 응답으로 사후조건을 확인한다.
 사후조건이 실패하면 FAULT_RECOVERY_UNVERIFIED로 기록하고 같은 타겟의 다음 시험을 중단한다.
+장애 해제에 실패해도 바꾼 설정 파일의 복원과 재부팅은 시도하고, 해제 실패는 그 뒤에 알린다.
 
 ### 단일 케이스 CLI
 
@@ -20,8 +21,25 @@
 복구 상태가 확인된 일반 실행·보고 오류의 기존 예외 전달 동작은 유지한다.
 Plan CLI의 기존 PASS/FAIL/WARN/설정 오류 코드 매핑은 별도이며 바뀌지 않는다.
 Plan gate는 FAULT_RECOVERY_UNVERIFIED가 있으면 합격률 임계값보다 우선하여 FAIL을 낸다.
+카메라 복구 결과를 알 수 없어 중단한 Plan도 이 표시를 남긴다.
+
+--parallel은 한 타겟이라도 복구 상태를 확인하지 못하면 코드 4를 반환한다. 요약에
+타겟별 이유를 출력하고, 정리 전에 모은 검사 결과는 결과 목록에 남긴다.
+
+### 코드 4에서 멈추지 않는 실행기
+
+다음 실행기는 코드 4를 일반 실패와 구분하지 않고 다음 케이스나 Plan을 실행한다.
+장애 주입 케이스에는 쓰지 않는다. 쓰다가 복구 미확인이 나오면 직접 멈추고 보드를 확인한다.
+
+- 케이스를 이어서 실행: runner_loop.py, run_failed_retry.py, run_channel_verify.py,
+  scripts/recheck_top5.sh
+- Plan을 이어서 실행: scripts/auto_chain.sh, scripts/auto_overnight.sh, scripts/auto_weekend.sh
 
 ### 설정 파일 복원 확인
+
+setup이 실제로 쓴 설정 파일만 복원한다. 값이 이미 같아 쓰지 않은 파일은 되돌릴 원본이
+없으므로, 그 파일의 보드 백업이 없어도 바꾼 파일의 복원과 재부팅을 막지 않는다.
+바꾼 파일이 둘이면 하나가 실패해도 나머지를 복원하고, 실패한 파일을 모두 적어 알린다.
 
 호스트 스냅샷 복원에 실패해 보드 백업으로 전환할 때는 백업을 먼저 읽어
 JSON 원본을 확인한다. 호스트에 시험 전 스냅샷이 있으면 백업 바이트가
@@ -37,6 +55,10 @@ JSON 원본을 확인한다. 호스트에 시험 전 스냅샷이 있으면 백�
 이 경우 시험 시작 전 원본과 같은지는 별도 증거 없이 보증하지 않는다.
 
 ### Plan의 최종 캠페인 복원
+
+장애 해제에 실패해 Plan을 중단하거나 장애 케이스 도중에 중단 신호를 받아도, 앞 케이스가
+바꾼 설정은 Plan 시작 전 내용으로 복원하고 재부팅한다. 원본이 실행 중인 프로세스의
+메모리에만 있기 때문이다. 카메라 복구 결과를 알 수 없을 때만 복원과 재부팅을 보류한다.
 
 최종 설정 복원이나 복원 후 재부팅에서 예외가 나면 `section: cleanup`,
 `case_name: campaign_restore`인 별도 실패 결과를 추가한다.
@@ -56,6 +78,8 @@ KeyboardInterrupt가 진행 중이면 그 중단을 보존하고 복원 오류�
 선택 실행과 태그 실행은 이 결과 뒤에서 중단한다. 응답의 count는 실제 실행 수,
 requested는 요청한 수, stopped는 복구 불확실 상태로 중단했는지를 뜻한다.
 자동 실행은 running을 false로 바꾸며 /api/status의 stop_reason에 원인을 남긴다.
+페이지의 실시간 연속 실행은 `done`을 받은 뒤에만 다음 케이스를 시작한다.
+`recovery_unverified`를 받거나 `done` 없이 연결이 끊기면 남은 케이스를 시작하지 않는다.
 
 검사 수집 예외와 복구 실패가 함께 발생해도 복구 중단 신호를 유지한다.
 히스토리나 대시보드 저장이 실패하면 복구 불확실 결과에 저장 오류를 덧붙인다.
@@ -154,7 +178,9 @@ tests/test_cases_process_recovery_readiness.py,
 tests/test_cases_recording_window_anchor.py,
 tests/test_cases_vcm_recording_state.py,
 tests/test_cases_ord_vcm_integration.py,
-tests/test_plan_campaign_restore_outcome.py에 있다.
+tests/test_plan_campaign_restore_outcome.py,
+tests/test_setup_snapshot.py에 있다. tests/test_web.py의 페이지 스크립트 시험에는 node가 필요하며,
+node가 없으면 건너뛴다.
 
 실보드 시험은 현재 호스트의 검증된 보드 잠금 경로와 해당 시험 범위의 권한을 확인한 뒤 수행한다.
 WSL·빌드서버의 검증 결과와 적용 소스는 각각 기록한다.

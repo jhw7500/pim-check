@@ -79,6 +79,9 @@ def run_on_target(
     setup_mgr = SetupManager(ssh)
     setup_changed = False
     setup_cleanup_handled = False
+    results: list = []
+    collected = total_samples = 0
+    execution_error: Exception | None = None
 
     try:
         if setup_config:
@@ -135,6 +138,9 @@ def run_on_target(
             "collected": collected,
             "total": total_samples,
         }
+    except Exception as exc:
+        execution_error = exc
+        raise
     finally:
         # 복원은 setup 이 바꿨을 때만, 복구는 정의되면 항상 (pim-check#75 리뷰)
         teardown_config = profile.get("teardown") or {}
@@ -147,13 +153,17 @@ def run_on_target(
             except Exception as exc:
                 # A verified check PASS is not a valid overall PASS when
                 # teardown did not prove recovery of the board.
+                error = f"FAULT_RECOVERY_UNVERIFIED: {exc}"
+                if execution_error is not None:
+                    error += f"; execution failed: {execution_error}"
                 return {
                     "host": h, "case": case_name, "status": "ERROR",
                     "recovery_unverified": True,
-                    "error": f"FAULT_RECOVERY_UNVERIFIED: {exc}",
-                    "results": [{"name": "teardown_recovery", "passed": False,
-                                 "reason": str(exc), "data": {}, "duration_ms": 0}],
-                    "collected": 0, "total": 0,
+                    "error": error,
+                    "results": [*results, {
+                        "name": "teardown_recovery", "passed": False,
+                        "reason": str(exc), "data": {}, "duration_ms": 0}],
+                    "collected": collected, "total": total_samples,
                 }
 
 
@@ -212,7 +222,8 @@ def format_parallel_results(results: list[dict]) -> str:
         elif status == "SETUP_FAILED":
             lines.append(f"[X] {host} ({case}): SETUP FAILED")
         elif status.startswith("ERROR"):
-            lines.append(f"[X] {host} ({case}): {status}")
+            reason = f" - {r['error']}" if r.get("error") else ""
+            lines.append(f"[X] {host} ({case}): {status}{reason}")
         else:
             checks = r.get("results", [])
             passed = sum(1 for c in checks if c["passed"])

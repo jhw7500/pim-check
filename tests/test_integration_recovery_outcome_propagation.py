@@ -87,7 +87,7 @@ def test_parallel_overrides_candidate_pass_when_cleanup_fails():
         result = run_on_target("192.168.0.5", "root", "root", "process_restart_smoke", 0)
     assert result["status"] == "ERROR"
     assert "FAULT_RECOVERY_UNVERIFIED" in result["error"]
-    assert result["results"][0]["name"] == "teardown_recovery"
+    assert [r["name"] for r in result["results"]] == ["mock-check", "teardown_recovery"]
 
 
 @pytest.mark.parametrize("engine_error", [False, True])

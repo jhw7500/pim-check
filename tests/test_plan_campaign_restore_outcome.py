@@ -19,7 +19,7 @@ import pim_check
 import plan as plan_mod
 import run_stream
 import setup as setup_mod
-from setup import EDGECONF_PATH, SetupManager
+from setup import EDGECONF_PATH, ORD_VCM_PATH, SetupManager
 from viewer_state import ViewerState
 
 
@@ -69,6 +69,9 @@ def campaign(tmp_path):
         mgr = SetupManager(ssh)
 
         def setup(cfg, **kwargs):
+            if failures["stage"] == "uncertain":
+                mgr._recovery_outcome_uncertain = True
+                raise RuntimeError("camera13 result cannot be verified")
             mgr._config_snapshots[EDGECONF_PATH] = "eyJzdGF0ZSI6ImJhc2VsaW5lIn0="
             return True
 
@@ -84,7 +87,7 @@ def campaign(tmp_path):
         mgr.restore_from_snapshot = lambda path: True
         mgr.reset_and_wait = reset
         if failures["stage"] == "adopt":
-            def fail_adopt(snapshots):
+            def fail_adopt(snapshots, changed_paths=()):
                 raise RuntimeError("cannot adopt campaign baseline")
             mgr.adopt_snapshots = fail_adopt
         return mgr
@@ -227,3 +230,125 @@ def test_viewer_accounts_for_cleanup_that_was_not_a_requested_case(include_start
     assert state.progress == (2, 3)
     assert state.case_status["skipped"] == "pending"
     assert state.case_status["campaign_restore"] == "fail"
+
+
+def test_unknown_camera_recovery_overrides_a_permissive_gate(campaign):
+    campaign["failures"]["stage"] = "uncertain"
+    executions = campaign["execute"]()
+
+    assert [e.case_name for e in executions] == ["configured"]
+    assert not executions[0].passed
+    assert "camera13 result cannot be verified" in executions[0].error
+    assert plan_mod.evaluate_gate(campaign["plan"], executions).verdict == "FAIL"
+    assert campaign["reset_calls"] == []
+
+
+def _run_on_fake_board(tmp_path, *, ord_differs, fault):
+    """Run a config-changing case, then optionally a fault case, on fake files.
+
+    run_setup, run_teardown and the plan loop are real. Only the file access of
+    SetupManager is replaced, so the final file contents show what was restored.
+    ORD/VCM has no board backup unless a case wrote it.
+    """
+    original = {EDGECONF_PATH: "original", ORD_VCM_PATH: "original"}
+    board = dict(original)
+    resets = []
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "base.yaml").write_text(
+        "target:\n  host: board.invalid\nmonitor:\n  duration_sec: 0\n")
+    (tmp_path / "cases" / "configured.yaml").write_text(yaml.safe_dump({
+        "name": "configured",
+        "setup": {"edgeconf_changes": {".a": 1}, "ord_vcm_changes": {".b": 1},
+                  "reboot_after": True},
+    }))
+    (tmp_path / "cases" / "fault.yaml").write_text(yaml.safe_dump({
+        "name": "fault",
+        "setup": {"inject_command": "inject", "single_injection": True},
+        "teardown": {"recovery_command": "recover",
+                     "recovery_verify_command": "check"},
+    }))
+    sent = []
+
+    def ssh_factory(*args):
+        ssh = MagicMock()
+        ssh.check_connectivity.return_value = True
+
+        def run(command, **kwargs):
+            sent.append(command)
+            return {"check": "FAIL"}.get(command, "")
+
+        ssh.run.side_effect = run
+        return ssh
+
+    def setup_factory(ssh):
+        mgr = SetupManager(ssh)
+        mgr._local0_log = MagicMock()
+        mgr.check_current = lambda changes, path=EDGECONF_PATH: (
+            path == ORD_VCM_PATH and not ord_differs)
+        mgr.backup = lambda path=EDGECONF_PATH: True
+
+        def snapshot(path):
+            mgr._config_snapshots[path] = board[path]
+            return True
+
+        def restore_snapshot(path):
+            if path not in mgr._config_snapshots:
+                return False
+            board[path] = mgr._config_snapshots[path]
+            return True
+
+        mgr.snapshot_config = snapshot
+        mgr.restore_from_snapshot = restore_snapshot
+        mgr.apply_changes = lambda changes, path=EDGECONF_PATH: board.update({path: "case"})
+        mgr.reset_and_wait = lambda *args, **kwargs: resets.append(dict(board))
+        return mgr
+
+    def engine_factory(ssh, profile):
+        engine = MagicMock()
+        engine.run_snapshot.return_value = [{
+            "name": "probe", "passed": True, "reason": "OK",
+            "data": {}, "duration_ms": 1,
+        }]
+        if fault == "interrupt" and profile["name"] == "fault":
+            engine.run_snapshot.side_effect = KeyboardInterrupt
+        return engine
+
+    plan = plan_mod.Plan(
+        name="restore", description="restore", version=1,
+        cases={"regression": ["configured"] + (["fault"] if fault else [])},
+        execution={**plan_mod.DEFAULT_EXECUTION, "case_retry": 0,
+                   "wait_between_cases": 0},
+        gate={**plan_mod.DEFAULT_GATE, "threshold_pass_rate": 0.0}, reports=[],
+    )
+    executions = None
+    try:
+        executions = plan_mod.execute_plan(
+            plan, str(tmp_path), ssh_factory=ssh_factory,
+            setup_factory=setup_factory, engine_factory=engine_factory)
+    except KeyboardInterrupt:
+        assert fault == "interrupt"
+    return {"plan": plan, "executions": executions, "board": board,
+            "original": original, "resets": resets, "sent": sent}
+
+
+@pytest.mark.parametrize("fault", ["postcondition", "interrupt"])
+def test_failed_fault_cleanup_still_restores_every_changed_file(tmp_path, fault):
+    run = _run_on_fake_board(tmp_path, ord_differs=True, fault=fault)
+
+    assert run["resets"][0] == {EDGECONF_PATH: "case", ORD_VCM_PATH: "case"}
+    assert run["board"] == run["original"]
+    assert run["resets"][1:] == [run["original"]], "restored files need one reboot"
+    # A cleanup that already failed is reported, not submitted a second time.
+    assert run["sent"].count("recover") == 1
+    if fault == "postcondition":
+        assert [e.case_name for e in run["executions"]] == ["configured", "fault"]
+        assert run["executions"][-1].error.startswith("FAULT_RECOVERY_UNVERIFIED")
+        assert plan_mod.evaluate_gate(run["plan"], run["executions"]).verdict == "FAIL"
+
+
+def test_unchanged_file_without_backup_does_not_block_campaign_restore(tmp_path):
+    run = _run_on_fake_board(tmp_path, ord_differs=False, fault=None)
+
+    assert run["board"] == run["original"]
+    assert run["resets"][1:] == [run["original"]]
+    assert [(e.case_name, e.passed) for e in run["executions"]] == [("configured", True)]
