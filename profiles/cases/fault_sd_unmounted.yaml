@@ -50,9 +50,17 @@ checks:
       # kern.notice(0–5) 안이라 파일에 반드시 들어온다.
       # 축은 이 파일의 다른 체크와 같은 **inject 앵커**(monotonic) — "SD 를 내린 뒤
       # 커널 긴급 로그가 났는가"가 질문이므로 주입 시각이 경계다.
-      command: "[ -r /tmp/pim_inject_anchor ] || { echo 0; exit 0; }; A=$(cat /tmp/pim_inject_anchor); cat /var/log/cantops/kern.log 2>/dev/null | awk -v a=\"$A\" 'match($0, /\\[ *[0-9]+\\.[0-9]+\\]/) { t=substr($0,RSTART+1,RLENGTH-2)+0; if (t<prev) n=0; prev=t; if (t>a+0 && $0 ~ /kernel\\[(emerg|alert|crit)\\]/) n++ } END { print n+0 }'"
+      # 출력이 0 일 때만 통과한다. NO_SOURCE(로그 없음)·NO_INJECT_TIME(주입 시각을 못 읽음)·
+      #   NO_KERNEL_LINES(커널 시각이 있는 줄을 하나도 못 읽음)는 근거가 없다는 뜻이라 실패다
+      #   (#211). 부팅 시각을 쓰지 않으므로, 이번 부팅 전에 멈춘 로그는 가려내지 못한다.
+      command: >-
+        if [ ! -s /var/log/cantops/kern.log ]; then echo NO_SOURCE;
+        elif ! awk '/^[0-9]+(\.[0-9]+)?$/ {f=1} END {exit !f}' /tmp/pim_inject_anchor 2>/dev/null; then echo NO_INJECT_TIME;
+        else cat /var/log/cantops/kern.log 2>/dev/null |
+        awk -v a="$(cat /tmp/pim_inject_anchor)" 'match($0, /\[ *[0-9]+\.[0-9]+\]/) { s=1; t=substr($0,RSTART+1,RLENGTH-2)+0; if (t<prev) n=0; prev=t; if (t>a+0 && $0 ~ /kernel\[(emerg|alert|crit)\]/) n++ } END { if (!s) print "NO_KERNEL_LINES"; else print n+0 }';
+        fi
       expected: "0"
-      on_fail: "SD unmount triggered kernel emergency"
+      on_fail: "SD unmount triggered kernel emergency (출력이 NO_* 이면 로그 근거 없음)"
 
 teardown:
   recovery_command:

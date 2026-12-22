@@ -16,9 +16,21 @@ checks:
 
   custom_commands:
     - name: "No recent I2C errors"
-      command: "I=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); BOOT=$(awk -v i=\"$I\" 'NR==1{a=$0} NR==2 && $0==i{print a}' /tmp/pim_check_anchor 2>/dev/null); [ -z \"$BOOT\" ] && BOOT=$(uptime -s); grep -aiE 'i2c.*error|i2c.*timeout|i2c.*nak' /var/log/cantops/kern.log 2>/dev/null | awk -v bt=\"$BOOT\" 'substr($0,1,19) > bt' | wc -l"
+      # 출력이 0 일 때만 통과한다. NO_SOURCE·INVALID_START_TIME·NO_LINES_THIS_BOOT 는
+      #   셀 근거가 없다는 뜻이라 실패다. 뜻은 board_error_detect 와 같다 (#211).
+      command: >-
+        I=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null);
+        BOOT=$(awk -v i="$I" 'NR==1{a=$0} NR==2 && $0==i{print a}' /tmp/pim_check_anchor 2>/dev/null); [ -z "$BOOT" ] && BOOT=$(uptime -s); UP=$(uptime -s);
+        T='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$';
+        if [ ! -s /var/log/cantops/kern.log ]; then echo NO_SOURCE;
+        elif [ "$(printf '%s\n' "$UP" "$BOOT" | grep -Ec "$T")" != 2 ] ||
+        ! date -d "$UP" >/dev/null 2>&1 || ! B=$(date -d "$BOOT" +%s 2>/dev/null) ||
+        [ "$B" -gt "$(date +%s)" ]; then echo INVALID_START_TIME;
+        elif ! awk -v up="$UP" '/^[0-9][0-9][0-9][0-9]-/ && substr($0,1,19) >= up {f=1; exit} END {exit !f}' /var/log/cantops/kern.log 2>/dev/null; then echo NO_LINES_THIS_BOOT;
+        else grep -aiE 'i2c.*error|i2c.*timeout|i2c.*nak' /var/log/cantops/kern.log 2>/dev/null | awk -v bt="$BOOT" 'substr($0,1,19) > bt' | wc -l;
+        fi
       expected: "0"
-      on_fail: "I2C bus errors detected in kernel log"
+      on_fail: "I2C bus errors detected in kernel log (출력이 NO_* 또는 INVALID_START_TIME 이면 로그 근거 없음)"
 
     - name: "MAX9296 device present"
       command: "test -d /sys/bus/i2c/devices/2-0048 && echo YES || echo NO"
