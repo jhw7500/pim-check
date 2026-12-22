@@ -247,6 +247,23 @@ def test_interrupt_while_saving_the_originals_leaves_the_board_alone(tmp_path, m
     assert board.contents() == board.original
 
 
+def test_interrupt_while_collecting_the_originals_still_restores(tmp_path, monkeypatch):
+    board, collect, calls = Board(tmp_path), SetupManager.changed_snapshots, []
+
+    def changed_snapshots(mgr):
+        calls.append(mgr)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return collect(mgr)
+
+    monkeypatch.setattr(SetupManager, "changed_snapshots", changed_snapshots)
+    with pytest.raises(KeyboardInterrupt):
+        _run_plan(tmp_path, board)
+
+    assert board.resets == 2
+    assert board.contents() == board.original
+
+
 def test_interrupt_after_one_write_restores_only_that_file(tmp_path, monkeypatch):
     board = Board(tmp_path)
     monkeypatch.setattr(SetupManager, "_verify_changes", _interrupt)

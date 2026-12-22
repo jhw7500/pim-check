@@ -818,16 +818,18 @@ def execute_plan(plan: Plan, profiles_dir: str,
                     mgr_holder=_mgr_holder,
                 )
                 if _mgr_holder:
-                    last_setup_mgr = _mgr_holder[0]
-                    last_mgr_ssh = ssh
-                    if getattr(last_setup_mgr, "_recovery_outcome_uncertain", False) is True:
+                    if getattr(_mgr_holder[0], "_recovery_outcome_uncertain", False) is True:
                         uncertain_recovery = True
                     # 파일별 **최초** 스냅샷만 남긴다 — 첫 케이스가 그 파일을
                     # 건드리지 않았을 수도 있으므로 "첫 케이스"가 아니라
                     # "그 파일을 처음 건드린 케이스" 기준이다. 저장만 하고 쓰지
                     # 않은 파일은 되돌릴 것이 없으므로 넣지 않는다.
-                    for _path, _snap in last_setup_mgr.changed_snapshots().items():
+                    for _path, _snap in _mgr_holder[0].changed_snapshots().items():
                         campaign_snapshots.setdefault(_path, _snap)
+                    # finally 는 last_setup_mgr 를 보고 이미 모았는지 판단한다. 먼저
+                    # 바꾸면 모으는 도중의 중단에서 원본이 빠지므로 마지막에 바꾼다.
+                    last_mgr_ssh = ssh
+                    last_setup_mgr = _mgr_holder[0]
                 _case_setup = runtime.get("setup") or {}
                 campaign_edge_changes.update(_case_setup.get("edgeconf_changes") or {})
                 campaign_ord_changes.update(_case_setup.get("ord_vcm_changes") or {})
