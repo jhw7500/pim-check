@@ -65,6 +65,7 @@ def test_partial_config_application_recovers_without_recovery_command(entrypoint
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock(side_effect=RuntimeError("config may be partial"))
     mgr._restore_conf = MagicMock()
+    mgr._verify_restored = MagicMock()
     mgr.reset_and_wait = MagicMock()
     mgr.run_teardown = MagicMock(wraps=mgr.run_teardown)
     setup = {"edgeconf_changes": {".VHL_CAM.fps": 30}, "reboot_after": True}
@@ -111,6 +112,7 @@ def test_ord_backup_failure_after_edgeconf_change_is_restored_and_reported(entry
     mgr.backup = MagicMock(side_effect=lambda path: path == EDGECONF_PATH)
     mgr.apply_changes = MagicMock()
     mgr._restore_conf = MagicMock()
+    mgr._verify_restored = MagicMock()
     mgr.reset_and_wait = MagicMock()
     setup = {"edgeconf_changes": {".VHL_CAM.fps": 30},
              "ord_vcm_changes": {".ORD.port_num": 10007}, "reboot_after": True}
@@ -124,13 +126,16 @@ def test_ord_backup_failure_after_edgeconf_change_is_restored_and_reported(entry
     assert EDGECONF_PATH in [call.args[0] for call in mgr._restore_conf.call_args_list]
 
 
-def test_ord_backup_failure_before_any_change_keeps_the_no_change_result():
+def test_ord_backup_failure_before_any_change_fails_without_needing_recovery():
+    """'변경 없음'(False)이면 이전 설정으로 검사가 이어진다 — 실패여야 하고, 복원할 것은 없다 (#208)."""
     mgr = SetupManager(_ssh())
     mgr._local0_log = MagicMock()
     mgr.check_current = MagicMock(return_value=False)
     mgr._snapshot_or_warn = MagicMock()
     mgr.backup = MagicMock(return_value=False)
     mgr.apply_changes = MagicMock()
-    assert mgr.run_setup({"ord_vcm_changes": {".ORD.port_num": 10007}}) is False
+    with pytest.raises(RuntimeError, match="ord_vcm backup failed"):
+        mgr.run_setup({"ord_vcm_changes": {".ORD.port_num": 10007}})
+    assert mgr._setup_mutation_attempted is False
     assert ORD_VCM_PATH == mgr.backup.call_args.args[0]
     mgr.apply_changes.assert_not_called()

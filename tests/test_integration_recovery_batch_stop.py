@@ -145,6 +145,7 @@ def test_completed_setup_side_recovery_does_not_block_campaign_restore(tmp_path)
         mgr._local0_log = lambda message: None
         mgr._restore_conf = lambda path: restored.append(
             (path, mgr.get_snapshot_payload(path)))
+        mgr._verify_restored = lambda restored: None
         mgr.reset_and_wait = lambda *args, **kwargs: None
         return mgr
 

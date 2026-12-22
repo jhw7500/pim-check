@@ -27,6 +27,7 @@ def _mgr():
     mgr.restore = MagicMock()
     mgr.restore_from_snapshot = MagicMock(return_value=True)
     mgr.reboot_and_wait = MagicMock()
+    mgr._verify_restored = MagicMock()
     return mgr
 
 

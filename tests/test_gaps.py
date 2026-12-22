@@ -37,7 +37,7 @@ class TestMergeSnapshotsEdgeCases(unittest.TestCase):
 class TestSetupBackupFailure(unittest.TestCase):
     @patch("setup.time.sleep")
     def test_backup_failure_aborts_setup(self, mock_sleep):
-        """backup() 실패 시 apply_changes 호출 안 됨"""
+        """backup() 실패 시 apply_changes 를 부르지 않고 setup 실패로 끝난다 (#208)"""
         from setup import SetupManager
         ssh = MagicMock()
 
@@ -55,10 +55,11 @@ class TestSetupBackupFailure(unittest.TestCase):
         mgr = SetupManager(ssh, reboot_timeout=10, poll_interval=2)
 
         # AssertionError가 발생하지 않아야 함 (apply 호출 안 됨)
-        mgr.run_setup({
-            "edgeconf_changes": {".VHL_CAM.cam_width": 1280},
-            "reboot_after": False,
-        })
+        with self.assertRaisesRegex(RuntimeError, "edgeconf backup failed"):
+            mgr.run_setup({
+                "edgeconf_changes": {".VHL_CAM.cam_width": 1280},
+                "reboot_after": False,
+            })
 
 
 class TestCustomCheckNoExpected(unittest.TestCase):

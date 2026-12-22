@@ -236,6 +236,7 @@ def test_setup_opt_in_enables_exact_history_contract_only_in_camera_hard_mode():
     mgr._snapshot_or_warn = MagicMock()
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock()
+    mgr._verify_changes = MagicMock()
     mgr.reset_and_wait = MagicMock(return_value="camera_hard")
     mgr.run_setup({
         "edgeconf_changes": {".VHL_CAM.cam_width": 1280},

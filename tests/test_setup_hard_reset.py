@@ -164,6 +164,7 @@ def test_changed_edgeconf_setup_uses_apply_config_not_plain_hard_reset():
     mgr._snapshot_or_warn = MagicMock()
     mgr.backup = MagicMock(return_value=True)
     mgr.apply_changes = MagicMock()
+    mgr._verify_changes = MagicMock()
     mgr.reset_and_wait = MagicMock(return_value="camera_hard")
     mgr.run_setup({
         "edgeconf_changes": {".VHL_CAM.cam_width": 1280},
@@ -177,6 +178,7 @@ def test_changed_edgeconf_setup_uses_apply_config_not_plain_hard_reset():
 def test_teardown_restored_camera_source_uses_apply_config():
     mgr, _ = manager()
     mgr._restore_conf = MagicMock()
+    mgr._verify_restored = MagicMock()
     mgr.reset_and_wait = MagicMock(return_value="camera_hard")
     mgr.run_teardown({
         "edgeconf_changes": {".VHL_CAM.cam_width": 1280},
