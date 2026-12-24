@@ -57,6 +57,8 @@ sources:
               ".VHL_CAM.fps": 15
               ".VHL_CAM.recording_time": 1
               ".VHL_CAM.muxer": "mp4"
+            expect:
+              channel_count: 1
             verify:
               - name: "edgeconf fps 반영"
                 command: "jq -r '.VHL_CAM.fps' /root/shared_v/edgeconf_pim.json"
@@ -79,6 +81,8 @@ sources:
               ".VHL_CAM.fps": 30
               ".VHL_CAM.recording_time": 1
               ".VHL_CAM.muxer": "mp4"
+            expect:
+              channel_count: 1
             verify:
               - name: "edgeconf fps 반영"
                 command: "jq -r '.VHL_CAM.fps' /root/shared_v/edgeconf_pim.json"
@@ -1426,6 +1430,11 @@ expectations:
       "fhd+2ch+30fps": [0, 90]
       "fhd+4ch+15fps": [0, 95]
       "fhd+4ch+30fps": [0, 100]
+      # ch0 만 켜는 생성 fps 케이스
+      "720p+15fps": [0, 60]
+      "720p+30fps": [0, 70]
+      "fhd+15fps": [0, 80]
+      "fhd+30fps": [0, 90]
       # ord_vcm 조합은 CPU 무관
   thermal:
     warn_temp_c:
@@ -1442,20 +1451,24 @@ expectations:
     "720p+4ch+*": 40
     "fhd+2ch+*": 40
     "fhd+4ch+*": 60
+    "720p+15fps": 30
+    "720p+30fps": 30
+    "fhd+15fps": 40
+    "fhd+30fps": 40
     # ord_vcm은 재부팅 불필요
     "disk_*": 0
     "srt_*": 0
 
 # 조합 생성 규칙
-# edgeconf: resolution x channels x fps = 8 조합
+# edgeconf: resolution x fps = 4 조합 (ch0 만 켠다)
 # ord_vcm: ord_disk x vcm_srt = 4 조합 (별도 그룹)
 generation:
   groups:
     - name: edgeconf_camera
       source: edgeconf
-      cross: [resolution, channels, fps]
+      cross: [resolution, fps]
       output_dir: profiles/generated
-      filename_pattern: "gen_{resolution}_{channels}_{fps}.yaml"
+      filename_pattern: "gen_{resolution}_ch0_{fps}.yaml"
 
     - name: hflip_variants_ch0
       source: edgeconf

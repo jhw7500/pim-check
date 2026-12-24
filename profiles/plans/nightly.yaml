@@ -62,6 +62,9 @@ cases:
     - "gen_720p_3ch*"
     - "gen_720p_4ch*"
 
+    # ── fps 실측 (ch0, 720p 15·30fps) ──
+    - "gen_720p_ch0_*fps"
+
     # ── BPS/FPS는 multi 16건 + smoke 보강으로 흡수 (deprecated 32 yaml) ──
 
     # ── Capture / ord_disk / muxer / recording_time ──

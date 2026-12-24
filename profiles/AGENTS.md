@@ -32,7 +32,7 @@ YAML 기반 테스트 프로파일 디렉토리. `base.yaml`이 공통 기본값
 
 ### Naming Convention
 - 수동 케이스: `verify_*` (검증), `fault_*` (장애 시뮬레이션), `config_*` (설정 변경), `board_*` (하드웨어)
-- 자동 생성: `gen_{resolution}_{channels}_{fps}.yaml` 등 schema의 filename_pattern을 따름
+- 자동 생성: `gen_{resolution}_ch0_{fps}.yaml` 등 schema의 filename_pattern을 따름
 
 ### Profile Merge Order
 ```
