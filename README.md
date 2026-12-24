@@ -192,7 +192,7 @@ es.addEventListener('done', e => { es.close(); });
 | 동작 검증 | 8 | 해상도, 채널, Flip, SD, ETH0 |
 | Config 체크 | 6 | Board, edgeconf, ORD/VCM, 무결성 |
 | Board 체크 | 5 | HW, 에러 감지 |
-| **자동 생성** | **20** | 해상도x채널xFPS(8) + hflip(4) + capture(4) + ord_vcm(4) |
+| **자동 생성** | **132** | 해상도xFPS(4, ch0만 켬) + 채널별 flip·비트레이트·AE·AWB(88) + 채널 조합·캡처·녹화 시간·muxer·ORD/VCM(40) |
 
 ## 케이스 자동 생성
 

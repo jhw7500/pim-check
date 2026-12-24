@@ -260,6 +260,35 @@ class TestGenerateCases(unittest.TestCase):
             self.assertIn("edgeconf_changes", data["setup"])
             self.assertIn("checks", data)
 
+    def test_display_text_follows_the_file_name(self):
+        """채널은 파일 이름 규칙에만 있고 조합 이름에는 없는 그룹도 표시 이름으로 구별된다."""
+        schema_path = os.path.join(self.profiles_dir, "schema.yaml")
+        with open(schema_path) as f:
+            schema = yaml.safe_load(f)
+        axes = schema["sources"]["edgeconf"]["axes"]
+        groups = []
+        for channel in ("ch0", "ch1"):
+            axes[f"flip_{channel}"] = {"combinations": [
+                {"name": "flip_on", "values": {f".{channel}.flip": True}}]}
+            groups.append({
+                "name": channel, "source": "edgeconf", "cross": ["resolution", f"flip_{channel}"],
+                "output_dir": schema["generation"]["output_dir"],
+                "filename_pattern": f"gen_{{resolution}}_{channel}_{{flip_{channel}}}.yaml",
+            })
+        schema["generation"] = {"groups": groups}
+        with open(schema_path, "w") as f:
+            yaml.dump(schema, f)
+
+        shown = {}
+        for path in generate_cases(self.profiles_dir):
+            with open(path) as f:
+                case = yaml.safe_load(f)
+            shown[os.path.basename(path)] = (case["name"], case["description"])
+        self.assertEqual(shown, {
+            f"gen_{label}.yaml": (f"[auto] {label}", f"Auto-generated: {label}")
+            for label in ("720p_ch0_flip_on", "720p_ch1_flip_on", "fhd_ch0_flip_on", "fhd_ch1_flip_on")
+        })
+
     def test_session_progress_deduped_by_channel_count(self):
         """session_progress 는 채널수별 1개 대표 케이스에만 남는다(축소).
 
