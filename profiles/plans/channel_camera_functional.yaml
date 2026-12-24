@@ -71,6 +71,7 @@ case_overrides:
           /run/pim-camera/config/pim_runtime.json 2>/dev/null);
           [ -n "$A" ] && [ "$A" = "$B" ] && echo OK || echo FAIL:RUNTIME_CHANNEL
         expected: OK
+      # 부팅 뒤 첫 녹화는 분 중간에 시작해 60초보다 짧다. 두 번째로 완성된 녹화부터 고르고, 아직 없으면 기다린다.
       - name: finalized active-channel HEVC MP4 fps duration and bitrate
         command: >-
           CH=$(jq -r '[.VHL_CAM.i2c2.ch0.enable,
@@ -89,7 +90,7 @@ case_overrides:
           [ "$EX" -gt 0 ] || { echo FAIL:BPS_SETPOINT; exit 0; };
           SESSION=$(journalctl -t gstApp -b --no-pager -n 500 2>/dev/null |
           sed -n 's/.*Session complete: \([0-9]\{8\}_[0-9]\{4\}\).*/\1/p' |
-          tail -1);
+          awk '!seen[$0]++ && ++n > 1' | tail -1);
           [ -n "$SESSION" ] ||
           { echo NEED_2_FINALIZES_AFTER_BOOT; exit 0; };
           FILE=$(find /mnt/sd_cam /dev/shm/recordings -maxdepth 2 -type f

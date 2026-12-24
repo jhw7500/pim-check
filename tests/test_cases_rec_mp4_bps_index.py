@@ -19,7 +19,8 @@ import yaml
 PROFILES = Path(__file__).resolve().parents[1] / "profiles"
 PATHS = [".i2c2.ch0", ".i2c2.ch1", ".i2c1.ch2", ".i2c1.ch3"]
 REC_KBPS, RTSP_KBPS = 2048, 1024
-SESSION = "20261223_0102"
+# 부팅 뒤 첫 녹화는 짧아서 점검이 건너뛴다. 두 번째 녹화를 점검한다
+FIRST_SESSION, SESSION = "20261223_0101", "20261223_0102"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="jq required")
 
@@ -70,14 +71,14 @@ def _run(tmp_path: Path, command: str, ch: int, recorded_kbps: int) -> str:
     (tmp_path / "anchor").write_text("2026-12-23 01:00:00\nboot\n", encoding="utf-8")
     (tmp_path / "local0.log").write_text("".join(
         f"2026-12-23 01:0{i}:30 chk_cam_operate.sh: {s} completed: 1 files\n"
-        for i, s in ((1, "20261223_0101"), (2, SESSION))), encoding="utf-8")
+        for i, s in ((1, FIRST_SESSION), (2, SESSION))), encoding="utf-8")
 
     bps = recorded_kbps * 1000
     meta = json.dumps({"streams": [{"codec_name": "hevc", "width": 1920, "height": 1080,
                                     "avg_frame_rate": "15/1", "bit_rate": str(bps)}],
                        "format": {"duration": "60.0", "size": "1"}})
     _tool(bins / "ffprobe", f"case \"$*\" in *json*) echo '{meta}';; *) echo {bps};; esac\n")
-    _tool(bins / "journalctl", f"echo 'gstApp: Session complete: {SESSION}'\n")
+    _tool(bins / "journalctl", f"printf 'gstApp: Session complete: %s\\n' {FIRST_SESSION} {SESSION}\n")
 
     for board, local in (("/root/shared_v/edgeconf_pim.json", "edgeconf.json"),
                          ("/proc/sys/kernel/random/boot_id", "boot_id"),
