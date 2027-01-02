@@ -32,6 +32,19 @@ NOISE = (
 )
 
 
+# 보드 실측(pim-mp 1.0.0.20, 2026-12-26 UTC): 끊긴 조각을 다시 보내 적재에 성공한 부팅의 줄.
+# 줄 머리의 날짜와 시각은 위 BOOT_TIME 뒤가 되게 바꿨다.
+RESENDS = [
+    "2026-10-26 08:53:30.965 kernel[warning][   30.246383] max9296 1-0048: "
+    "firmware load: chunk at byte 50930 failed (-6), resend 1/5, 1/20 in this load",
+    "2026-10-26 08:53:30.965 kernel[warning][   30.246387] max9296 2-0048: "
+    "firmware load: chunk at byte 50930 failed (-6), resend 1/5, 1/20 in this load",
+]
+# 적재가 끝내 실패하면 드라이버가 따로 남기는 줄. 문구는 보드 실측이고 줄 머리는 시험용이다.
+LOAD_FAILED = ("2026-10-26 08:53:31.100 kernel[err][   30.380000] max9296 1-0048: "
+               "firmware load i2c failure: -6")
+
+
 def _spec(*, gating: bool = True):
     profile = yaml.safe_load(PROFILE.read_text())
     rows = [row for row in profile["checks"]["custom_commands"]
@@ -75,6 +88,35 @@ def test_diagnostic_item_shows_first_and_last_error_lines():
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "FIRST=" + ERRORS[0][:180] + " LAST=" + ERRORS[-1][:180]
     assert _run(NOISE + "\n", gating=False).stdout.strip() == "NONE"
+
+
+def test_recovered_firmware_resend_is_not_an_error():
+    source = "\n".join([NOISE, *RESENDS]) + "\n"
+    r = _run(source)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "0"
+    assert _run(source, gating=False).stdout.strip() == "NONE"
+
+
+def test_firmware_load_that_failed_after_resends_is_still_counted():
+    source = "\n".join([*RESENDS, LOAD_FAILED]) + "\n"
+    assert _run(source).stdout.strip() == (
+        "COUNT=1 SCOPE=BOOT_FALLBACK START=" + BOOT_TIME
+        + " FIRST_AT=2026-10-26 08:53:31 LAST_AT=2026-10-26 08:53:31")
+    assert _run(source, gating=False).stdout.strip() == (
+        "FIRST=" + LOAD_FAILED[:180] + " LAST=" + LOAD_FAILED[:180])
+
+
+@pytest.mark.parametrize("text", [
+    "max9296 1-0048: firmware load: chunk at byte 50930 failed (-6)",
+    "[I2C:1][max9296.c:5141] firmware write i2c failure",
+    "[I2C:1][max9296.c:5065] AP1302 boot check failed: channel 1 stage pre_download addr 0x3c",
+    "max9296 1-0048: firmware load: chunk at byte 1 failed (-6), resend 1/5, 1/20 in this load; "
+    "i2c error",
+])
+def test_only_the_exact_resend_line_is_excluded(text):
+    line = "2026-10-26 08:53:30.965 kernel[err][   30.246383] " + text
+    assert _run(line + "\n").stdout.strip().startswith("COUNT=1 ")
 
 
 def test_current_boot_session_anchor_scopes_only_after_anchor():

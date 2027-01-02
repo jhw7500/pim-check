@@ -44,6 +44,10 @@ checks:
 
     #   있다(#73 후속). 앵커가 없으면 부팅 시각 폴백이라 잡힌다.
 
+    # 카메라 펌웨어 조각을 다시 보낸 줄(max9296 00212b5~, "... failed (-6), resend 1/5, ...")은
+
+    #   세지 않는다. 다시 보내도 실패하면 드라이버가 "firmware write i2c failure" 를 따로 남긴다.
+
     # 출력이 정확히 0 일 때만 통과한다. 아래는 모두 근거가 없다는 뜻이라 실패다.
     #   NO_SOURCE: 로그가 없거나 빈 파일. INVALID_START_TIME: 시작 시각을 해석하지
     #   못하거나 미래다. NO_LINES_THIS_BOOT: 이번 부팅의 줄이 없거나 읽지 못했다.
@@ -67,6 +71,7 @@ checks:
         grep -aiE 'error|fail|fault' /var/log/cantops/kern.log 2>/dev/null |
         awk -v bt="$BOOT" 'substr($0,1,19) > bt' |
         grep -avE 'samsung-hdmi-phy|imx8-pcie-phy|i\.MX clk|imx-sdma|spi-nor|fsl-asoc-card|fsl-easrc|audio-xcvr|fsl-aud2htx|imx-xcvr|imx-micfil|imx-cdnhdmi|wm8960|imx_sec_dsim_drv|lrdmwl_pcie' |
+        grep -avE 'firmware load: chunk at byte [0-9]+ failed \(-?[0-9]+\), resend [0-9]+/[0-9]+, [0-9]+/[0-9]+ in this load$' |
         awk -v scope="$SCOPE" -v bt="$BOOT" '{n++; at=($0 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) ? substr($0,1,19) : "UNDATED"; if(n==1) first=at; last=at} END {if(!n) print 0; else printf "COUNT=%d SCOPE=%s START=%s FIRST_AT=%s LAST_AT=%s\n",n,scope,bt,first,last}';
         fi
       expected: "0"
@@ -79,6 +84,7 @@ checks:
         grep -aiE 'error|fail|fault' /var/log/cantops/kern.log 2>/dev/null |
         awk -v bt="$BOOT" 'substr($0,1,19) > bt' |
         grep -avE 'samsung-hdmi-phy|imx8-pcie-phy|i\.MX clk|imx-sdma|spi-nor|fsl-asoc-card|fsl-easrc|audio-xcvr|fsl-aud2htx|imx-xcvr|imx-micfil|imx-cdnhdmi|wm8960|imx_sec_dsim_drv|lrdmwl_pcie' |
+        grep -avE 'firmware load: chunk at byte [0-9]+ failed \(-?[0-9]+\), resend [0-9]+/[0-9]+, [0-9]+/[0-9]+ in this load$' |
         awk '{n++; if(n==1) first=substr($0,1,180); last=substr($0,1,180)} END {if(!n) print "NONE"; else printf "FIRST=%s LAST=%s\n",first,last}'
       on_fail: "커널 로그 줄을 읽지 못함 (진단용)"
 

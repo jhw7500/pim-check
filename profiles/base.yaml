@@ -42,7 +42,7 @@ checks:
 
   # 채널별 프레임 흐름 — 같은 스냅샷의 enc_queue_input 을 sample_sec 간격 2회 읽어
   # 측정 fps 를 edgeconf fps 와 대조 (checks/frame_flow.py). 기본 OFF: plan 의
-  # case_overrides 로 enabled: true (quick_verify). 케이스 opt-out 은 path: null.
+  # case_overrides 로 enabled: true (quick_verify·comprehensive·nightly 등). 케이스 opt-out 은 path: null.
   frame_flow:
     enabled: false
     path: /run/pim-camera/gstApp.json

@@ -20,7 +20,7 @@ edgeconf 의 fps·채널 enable 과 대조한다. 세 읽기는 ssh 명령 하�
   토큰이 있으면 확정 결함까지 '준비 중'으로 읽혀 조기 종료가 막힌다.
 
 설정 (checks.frame_flow, 기본 OFF):
-  enabled: false                       # plan case_overrides 로 켠다 (quick_verify)
+  enabled: false                       # plan case_overrides 로 켠다 (quick_verify·comprehensive·nightly 등)
   path: /run/pim-camera/gstApp.json    # null 이면 skip — 케이스 opt-out (cam_health 와 같은 관례)
   sample_sec: 3
   fps_tolerance_pct: 10
