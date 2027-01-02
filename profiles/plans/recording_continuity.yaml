@@ -1,0 +1,46 @@
+# recording_continuity.yaml — 30분 연속 녹화 확인 (읽기 전용)
+#
+# 켜진 채널마다 최근 30분의 녹화 파일이 빠짐없이 있고, 열리고, 길이가 설정과 맞는지 본다.
+# 보드의 설정을 바꾸거나 재부팅하지 않고 지금 설정 그대로 본다. 켜진 지 40분이 넘은 보드는 바로
+# 판정하고, 그보다 짧으면 구간이 찰 때까지 기다린다. 빠진 파일이 1분 간격으로 세 번 보이면 끝낸다.
+# 구간은 읽을 때마다 지금을 기준으로 다시 잡는다. 통과하면 결과에 그 30분을 적는다.
+# 30분은 이슈 #224 의 제안값이고 나머지 기준은 제품 소스를 보고 정했다. 보드에서 아직 재지 않았다.
+
+name: "Recording Continuity: 30 Minutes"
+description: "최근 30분 동안 채널별 녹화 파일이 빠짐없이 있고 길이가 맞는지 읽기만 하는 점검. 길면 1시간."
+version: 1
+
+cases:
+  regression:
+    - recording_observe_only
+
+execution:
+  stop_on_fail: false
+  case_retry: 0
+  monitor_until_pass: true
+
+case_overrides:
+  monitor:
+    duration_sec: 3600
+    interval_sec: 60
+  checks:
+    recording:
+      continuity:
+        window_min: 30
+        duration_tolerance_sec: 5
+        settle_sec: 150
+        startup_grace_sec: 180
+
+gate:
+  threshold_pass_rate: 1.0
+  allow_known_issue: false
+
+reports:
+  - format: html
+    path: reports/recording_continuity/{timestamp}.html
+  - format: junit
+    path: reports/recording_continuity/{timestamp}.xml
+  - format: json
+    path: reports/recording_continuity/{timestamp}.json
+  - format: markdown_summary
+    path: reports/recording_continuity/{timestamp}.md

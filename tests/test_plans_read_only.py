@@ -1,4 +1,4 @@
-"""읽기 전용 plan(smoke_safe, smoke_4ch_gate)이 보드를 바꾸지 않는지와 판정이 맞는지 본다."""
+"""읽기 전용 plan(smoke_safe, smoke_4ch_gate, recording_continuity)이 보드를 바꾸지 않는지와 판정이 맞는지 본다."""
 from __future__ import annotations
 
 import copy
@@ -19,19 +19,21 @@ from run_control import READ_ONLY_PLANS
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROFILES = str(ROOT / "profiles")
 READ_ONLY = {"smoke_safe": ["board_hw_observe_only", "config_integrity"],
-             "smoke_4ch_gate": ["config_integrity", "qa_4ch_readonly_gate"]}
+             "smoke_4ch_gate": ["config_integrity", "qa_4ch_readonly_gate"],
+             "recording_continuity": ["recording_observe_only"]}
 
 # 읽기만 하는 프로그램. 여기에 없는 프로그램은 모두 쓰기로 본다.
 _READER = re.compile(
     r"(cat|echo|printf|test|\[|jq|stat|ls|df|head|tail|grep|tr|wc|awk|find|ps|pgrep|sleep|true|modinfo|dpkg-query"
-    r"|mountpoint|ss -tlnp|ip addr show|journalctl (--no-pager|-t)|date \+%s|systemctl is-active)(\s|$)")
+    r"|mountpoint|ss -tlnp|ip addr show|journalctl (--no-pager|-t)|date \+\S+|systemctl is-active|cut|nice -n 19 ffprobe)(\s|$)")
 _WRITE_OPTION = re.compile(
     r"\s-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b|\s--(vacuum|rotate|flush)|\bsystem\s*\(|\bprint[^;}]*[>|]")
 _SHELL_WORD = re.compile(r"(if|then|else|elif|do|while|until|!|\{)\s+|\w+=\S*\s*")
 
 
 def test_dashboard_skips_the_question_only_for_the_plans_checked_here():
-    assert READ_ONLY_PLANS == set(READ_ONLY)
+    # 연속 녹화 확인은 읽기 전용이지만 길면 1시간이라 시작하기 전에 묻는다
+    assert READ_ONLY_PLANS == set(READ_ONLY) - {"recording_continuity"}
 
 
 def writes(command: str) -> bool:

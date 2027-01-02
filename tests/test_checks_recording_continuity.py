@@ -1,0 +1,321 @@
+"""
+tests/test_checks_recording_continuity.py - 최근 N분 녹화 파일 판정
+
+보드는 가짜다. 파일 목록과 ffprobe 길이를 정해 두고, 보드 시각을 옮기며 판정을 본다. 수집 명령은
+임시 폴더를 상대로 실제 셸에서도 돌려 본다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timedelta
+
+import pytest
+
+import verify_retry
+from checks import recording_continuity as rc
+from checks.recording import RecordingCheck
+from plan import execute_plan, load_plan
+from tests.test_plans_read_only import PROFILES, writes
+from verify_retry import is_stabilization_reason
+
+PLAN = f"{PROFILES}/plans/recording_continuity.yaml"
+NOW = datetime(2027, 1, 2, 14, 40, 20)
+CONFIG = {"recording": {"session_progress": "required", "continuity": {"window_min": 30}}}
+
+
+class Board:
+    """켜진 채널마다 recording_min 분짜리 파일을 이어서 남기는 보드."""
+
+    def __init__(self, now=NOW, uptime_min=600, recording_min=1, channels=(0, 1, 2, 3), folder="/mnt/sd_cam"):
+        self.now, self.boot, self.recording_min = now, now - timedelta(minutes=uptime_min), recording_min
+        self.enabled = [n in channels for n in range(4)]
+        self.folder, self.commands = folder, []
+        self.missing, self.duration = set(), {}  # {(채널, "HH:MM")}, {(채널, "HH:MM"): 길이 또는 None}
+
+    def files(self):
+        """끝난 지 1분이 지난 파일의 (경로, 채널, 시작 시각). 부팅한 분의 것부터다."""
+        length = timedelta(minutes=self.recording_min)
+        start = self.boot.replace(second=0)
+        while start + length + timedelta(minutes=1) <= self.now:
+            for ch in range(4):
+                if self.enabled[ch] and (ch, f"{start:%H:%M}") not in self.missing:
+                    yield f"{self.folder}/VD3001_{start:%Y%m%d_%H%M}00-ch{ch}.mp4", ch, f"{start:%H:%M}"
+            start += length
+
+    def run(self, command, *_args, **_kwargs):
+        self.commands.append(command)
+        if command == rc.state_command():
+            return (f"N={self.now:%Y%m%d%H%M%S}\nU={int((self.now - self.boot).total_seconds())}\n"
+                    f"E={json.dumps([self.recording_min, *self.enabled])}\n")
+        if command.startswith("find "):
+            return "".join(f"F={path}\n" for path, _ch, _at in self.files())
+        if command.startswith("for f in "):
+            known = {path: self.duration.get((ch, at), 60.0 * self.recording_min) for path, ch, at in self.files()}
+            return "".join(f"{p}\t{'' if known[p] is None else known[p]}\n"
+                           for p in re.findall(r"/\S+\.mp4", command))
+        return "1"
+
+    def check_connectivity(self, *_args, **_kwargs):
+        return True
+
+    def close(self):
+        pass
+
+
+def judge(board, config=CONFIG):
+    check = RecordingCheck()
+    return check.validate(check.collect(board, config), config)
+
+
+@pytest.mark.parametrize("board", [
+    Board(), Board(recording_min=3), Board(channels=(2,)), Board(folder="/dev/shm/recordings"),
+    Board(folder="/mnt/sd_cam/recycle/20270102_14"), Board(now=datetime(2027, 1, 2, 0, 10, 5)),
+])
+def test_unbroken_recording_passes(board):
+    passed, reason = judge(board)
+    assert passed, reason
+    for n in range(4):
+        assert (f"ch{n} {30 // board.recording_min} files" in reason) is board.enabled[n]
+
+
+def test_result_names_the_judged_minutes():
+    """14:40:20 에 150초를 빼면 14:37 까지 끝난 파일을 본다."""
+    assert judge(Board())[1].startswith("OK (14:07~14:36, ch0 30 files, ")
+
+
+@pytest.mark.parametrize("missing, shown", [
+    ([(2, "14:20")], "ch2 no recording for 1 min: 14:20"),
+    ([(2, "14:07"), (2, "14:20"), (2, "14:21"), (2, "14:36")], "ch2 no recording for 4 min: 14:07, 14:20~14:21, 14:36"),
+    ([(0, "14:20"), (3, "14:30")], "ch0 no recording for 1 min: 14:20; ch3 no recording for 1 min: 14:30"),
+])
+def test_missing_minutes_fail(missing, shown):
+    board = Board()
+    board.missing.update(missing)
+    passed, reason = judge(board)
+    assert (passed, reason) == (False, shown)
+    assert not is_stabilization_reason(reason)
+
+
+@pytest.mark.parametrize("at", ["14:06", "14:37"])
+def test_minutes_outside_the_window_are_not_judged(at):
+    board = Board()
+    board.missing.add((1, at))
+    assert judge(board)[0]
+
+
+def test_long_files_cover_every_minute_they_hold():
+    """3분짜리 파일이 하나 빠지면 3분이 빈다."""
+    board = Board(recording_min=3)
+    lost = [at for _path, ch, at in board.files() if ch == 1 and "14:15" <= at <= "14:17"]
+    board.missing.add((1, lost[0]))
+    assert judge(board)[1].startswith("ch1 no recording for 3 min: ")
+
+
+@pytest.mark.parametrize("length, shown", [
+    (None, "ch1 1 files do not open: 14:20"),
+    (54.9, "ch1 1 files are not 60s ±5s: 14:20=54.9s"),
+    (65.1, "ch1 1 files are not 60s ±5s: 14:20=65.1s"),
+    (55.0, None), (65.0, None),
+])
+def test_file_length_is_checked(length, shown):
+    board = Board()
+    board.duration[1, "14:20"] = length
+    passed, reason = judge(board)
+    assert passed is (shown is None)
+    assert shown is None or reason == shown
+
+
+def test_many_bad_files_are_shortened():
+    board = Board()
+    board.duration.update({(0, f"14:{m}"): None for m in range(10, 17)})
+    assert judge(board)[1] == "ch0 7 files do not open: 14:10, 14:11, 14:12, 14:13, 14:14 and 2 more"
+
+
+def test_young_board_waits_without_opening_files():
+    board = Board(uptime_min=20)
+    passed, reason = judge(board)
+    assert not passed and is_stabilization_reason(reason)
+    assert reason.startswith("no gap in the first 13 min since boot, 17 more min to cover 30 min")
+    assert not [c for c in board.commands if "ffprobe" in c]
+
+
+def test_gap_on_a_young_board_fails_without_waiting():
+    board = Board(uptime_min=20)
+    board.missing.add((3, "14:30"))
+    passed, reason = judge(board)
+    assert not passed and not is_stabilization_reason(reason)
+    assert reason == "ch3 no recording for 1 min: 14:30"
+
+
+def test_minutes_right_after_boot_are_not_judged():
+    """부팅 직후 3분은 짧거나 없어도 된다."""
+    board = Board(uptime_min=37)
+    early = [(ch, f"14:0{m}") for ch in range(4) for m in range(3, 7)]
+    board.missing.update(early)
+    assert judge(board)[0]
+
+
+@pytest.mark.parametrize("state, shown, wait", [
+    (None, "board clock or uptime not read", True),
+    ("N=20270102144020\nU=\nE=[1,true,true,true,true]", "board clock or uptime not read", True),
+    ("N=20270102144020\nU=36000\nE=", "edgeconf unreadable", False),
+    ("N=20270102144020\nU=36000\nE=[null,true,true,true,true]", "edgeconf unreadable", False),
+    ("N=20270102144020\nU=36000\nE=[1,true,null,true,true]", "edgeconf unreadable", False),
+    ("N=20270102144020\nU=36000\nE=[1,false,false,false,false]", "no enabled channel", False),
+])
+def test_unreadable_board_never_passes(state, shown, wait):
+    class Broken(Board):
+        def run(self, command, *_args, **_kwargs):
+            return state
+
+    passed, reason = judge(Broken())
+    assert not passed and reason.startswith(shown)
+    assert is_stabilization_reason(reason) is wait
+
+
+def test_no_file_list_fails():
+    class NoFiles(Board):
+        def files(self):
+            return iter(())
+
+    assert judge(NoFiles())[1].startswith("ch0 no recording for 30 min: 14:07~14:36; ch1 ")
+
+
+def test_check_is_off_without_the_setting():
+    board = Board()
+    assert judge(board, {"recording": {"session_progress": None}}) == (True, "Skipped (no expected value configured)")
+    assert board.commands == ["journalctl -t gstApp -b --no-pager -n 200 2>/dev/null"]
+
+
+# --- 수집 명령을 실제 셸에서 ---
+
+def _shell(command, tmp_path):
+    for path in ("/mnt/sd_cam", "/dev/shm/recordings", rc.EDGECONF_PATH):
+        command = command.replace(path, f"{tmp_path}{path}")
+    env = {**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
+    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=20, env=env)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_commands_collect_from_a_real_shell(tmp_path):
+    """최근 파일만, 세 폴더에서, 이름이 같으면 SD 의 것을 고르고, 안 열리는 파일을 구분한다."""
+    def put(path, minutes_old=0, text="60.02"):
+        path = tmp_path / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        then = datetime.now().timestamp() - minutes_old * 60
+        os.utime(path, (then, then))
+
+    put("mnt/sd_cam/V_20270102_143000-ch0.mp4")
+    put("dev/shm/recordings/V_20270102_143000-ch0.mp4")
+    put("dev/shm/recordings/V_20270102_143100-ch0.ts")
+    put("mnt/sd_cam/recycle/20270102_14/V_20270102_142900-ch0.mp4")
+    put("mnt/sd_cam/V 1_20270102_143200-ch0.mp4", text="broken")
+    put("mnt/sd_cam/V_20270102_120000-ch0.mp4", minutes_old=120)
+    put("mnt/sd_cam/event/evt_20270102_143300-ch0.mp4")
+    put("mnt/sd_cam/V_20270102_143400-ch0.mp4.part")
+    put("bin/ffprobe", text='#!/bin/sh\nfor last; do :; done\ngrep -v broken "$last"\n')
+    (tmp_path / "bin/ffprobe").chmod(0o755)
+
+    found = [line[2:].replace(str(tmp_path), "") for line in
+             _shell(rc.files_command(rc.DEFAULTS, 1), tmp_path).splitlines()]
+    assert found.index("/dev/shm/recordings/V_20270102_143000-ch0.mp4") \
+        < found.index("/mnt/sd_cam/V_20270102_143000-ch0.mp4")
+    assert sorted(f for f in found if not f.endswith(".part")) == [
+        "/dev/shm/recordings/V_20270102_143000-ch0.mp4", "/dev/shm/recordings/V_20270102_143100-ch0.ts",
+        "/mnt/sd_cam/V 1_20270102_143200-ch0.mp4", "/mnt/sd_cam/V_20270102_143000-ch0.mp4",
+        "/mnt/sd_cam/recycle/20270102_14/V_20270102_142900-ch0.mp4"]
+    opened = _shell(rc.probe_command(["/mnt/sd_cam/V 1_20270102_143200-ch0.mp4",
+                                      "/mnt/sd_cam/V_20270102_143000-ch0.mp4"]), tmp_path)
+    assert [line.split("\t")[1] for line in opened.splitlines()] == ["", "60.02"]
+
+
+def test_part_files_are_not_recordings():
+    assert not rc._NAME.search("/mnt/sd_cam/V_20270102_143400-ch0.mp4.part")
+
+
+@pytest.mark.parametrize("conf, expected", [
+    ({"recording_time": 2, "i2c2": {"ch0": {"enable": True}, "ch1": {"enable": False}},
+      "i2c1": {"ch2": {"enable": False}, "ch3": {"enable": True}}}, (2, ["ch0", "ch3"])),
+    (None, (None, None)),
+])
+def test_state_comes_from_the_settings_file(conf, expected, tmp_path):
+    path = tmp_path / rc.EDGECONF_PATH.lstrip("/")
+    path.parent.mkdir(parents=True)
+    if conf:
+        path.write_text(json.dumps({"VHL_CAM": conf}))
+    data = rc._parse(_shell(rc.state_command(), tmp_path))
+    assert (data["recording_min"], data["channels"]) == expected
+    assert abs(datetime.strptime(data["now"], "%Y%m%d%H%M%S") - datetime.now()) < timedelta(seconds=30)
+    assert data["uptime_sec"] > 0
+
+
+def test_commands_work_without_any_folder(tmp_path):
+    assert _shell(rc.files_command(rc.DEFAULTS, 1), tmp_path) == ""
+
+
+def test_commands_only_read_the_board():
+    for command in (rc.state_command(), rc.files_command(rc.DEFAULTS, 1), rc.probe_command(["/a b.mp4"])):
+        assert not writes(command), command
+
+
+# --- 플랜으로 ---
+
+@pytest.fixture
+def run_plan(monkeypatch):
+    """보드 시각을 sleep 만큼 옮기며 플랜을 돌려 (recording 결과, 걸린 분) 을 돌려준다."""
+    def _run(board):
+        began = board.now
+
+        def sleep(sec):
+            board.now += timedelta(seconds=sec)
+
+        monkeypatch.setattr(verify_retry.time, "sleep", sleep)
+        monkeypatch.setattr(verify_retry.time, "time", lambda: board.now.timestamp())
+        plan = load_plan(PLAN)
+        [done] = execute_plan(plan, PROFILES, ssh_factory=lambda *_a: board, engine_factory=OnlyRecording)
+        [result] = done.results
+        return result, (board.now - began).total_seconds() / 60
+    return _run
+
+
+def OnlyRecording(ssh, profile):
+    """recording 만 도는 Engine. 다른 체크의 가짜 응답을 꾸미지 않는다."""
+    from engine import Engine
+    engine = Engine(ssh, profile)
+    engine.checks = [c for c in engine.checks if c.name == "recording"]
+    engine._read_boot_id = lambda: None
+    engine._board_failure = lambda *_a: None
+    return engine
+
+
+def test_plan_passes_an_old_board_at_once(run_plan):
+    result, minutes = run_plan(Board())
+    assert result["passed"] and minutes == 0
+
+
+def test_plan_waits_until_the_window_is_full(run_plan):
+    result, minutes = run_plan(Board(uptime_min=5))
+    assert result["passed"], result["reason"]
+    assert 30 <= minutes <= 33
+
+
+def test_plan_stops_early_on_a_gap(run_plan):
+    board = Board(uptime_min=20)
+    board.missing.add((3, "14:30"))
+    result, minutes = run_plan(board)
+    assert not result["passed"] and "ch3 no recording" in result["reason"]
+    assert minutes <= 3
+
+
+def test_plan_fails_when_the_recording_stops_later(run_plan):
+    """기다리는 동안 생긴 빈 분도 잡는다."""
+    board = Board(uptime_min=5)
+    board.missing.add((0, "14:55"))
+    result, minutes = run_plan(board)
+    assert not result["passed"] and "ch0 no recording for 1 min: 14:55" in result["reason"]
+    assert 15 <= minutes <= 25
