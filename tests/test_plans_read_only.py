@@ -20,17 +20,31 @@ PROFILES = str(ROOT / "profiles")
 READ_ONLY = {"smoke_safe": ["board_hw_observe_only", "config_integrity"],
              "smoke_4ch_gate": ["config_integrity", "qa_4ch_readonly_gate"]}
 
-_WRITER = re.compile(
-    r"\b(rm|touch|mv|cp|tee|dd|mkdir|rmdir|ln|truncate|chmod|chown|kill|pkill|killall|reboot|shutdown|poweroff"
-    r"|mount|umount|insmod|rmmod|modprobe|i2cset|i2ctransfer|logger|update_network\.py)\b"
-    r"|\bsystemctl\s+(start|stop|restart|reload|enable|disable|mask|kill)\b|\bsed\s+-\w*i")
+# 읽기만 하는 프로그램. 여기에 없는 프로그램은 모두 쓰기로 본다.
+_READER = re.compile(
+    r"(cat|echo|printf|test|\[|jq|stat|ls|df|head|tail|grep|tr|wc|awk|find|ps|pgrep|sleep|true|modinfo|dpkg-query"
+    r"|mountpoint|ss -tlnp|ip addr show|journalctl (--no-pager|-t)|date \+%s|systemctl is-active)(\s|$)")
+_WRITE_OPTION = re.compile(
+    r"\s-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b|\s--(vacuum|rotate|flush)|\bsystem\s*\(|\bprint[^;}]*[>|]")
+_SHELL_WORD = re.compile(r"(if|then|else|elif|do|while|until|!|\{)\s+|\w+=\S*\s*")
 
 
 def writes(command: str) -> bool:
-    """보드의 파일·프로세스·장치를 바꾸는 명령이면 True. 작은따옴표 안의 `>` 는 jq·awk 의 비교다."""
-    unquoted = re.sub(r"'[^']*'", "''", command)
-    redirect = ">" in re.sub(r"\d?>\s*/dev/null|\d>&\d", "", unquoted)
-    return redirect or _WRITER.search(command) is not None
+    """아는 읽기 명령만으로 된 것이 아니면 True. 작은따옴표 안의 `>` 는 jq·awk 의 비교다."""
+    if "`" in command or _WRITE_OPTION.search(command):
+        return True
+    text = re.sub(r"'[^']*'", "''", command).replace("\\(", "").replace("\\)", "")
+    text = re.sub(r"\d?>\s*/dev/null|\d>&\d", "", text)
+    if ">" in text:
+        return True
+    for part in re.split(r"&&|\|\||\$\(|[;|&()\n]", text):
+        part = part.strip()
+        while word := _SHELL_WORD.match(part):
+            part = part[word.end():]
+        if part.strip('"') and part not in ("fi", "done", "}") and not part.startswith("for ") \
+                and not _READER.match(part):
+            return True
+    return False
 
 
 class RecordingBoard:
@@ -74,9 +88,19 @@ def _commands_sent(plan, monkeypatch) -> list[str]:
     ("jq '.a = 1' /root/a.json > /tmp/a.json", True),
     ("systemctl restart cam-operate.service", True),
     ("pkill -9 gstApp", True),
+    ("sh -c 'echo 1 > /sys/class/leds/x/brightness'", True),
+    ("sed -E -i s/a/b/ /root/a.json", True),
+    ("sed --in-place s/a/b/ /root/a.json", True),
+    ("find /tmp -name '*.log' -delete", True),
+    ("U=$(rm -f /tmp/a); echo \"$U\"", True),
+    ("if test -e /tmp/a; then date -s 12:00; fi", True),
+    ("awk '{print > \"/tmp/a\"}' /tmp/b", True),
+    ("some-new-tool --check", True),
     ("jq -r '[.a] | all(. > 0)' /root/a.json 2>/dev/null", False),
     ("mountpoint -q /mnt/sd_cam 2>/dev/null && echo MOUNTED || echo NOT_MOUNTED", False),
     ("systemctl is-active cam-operate.service 2>&1", False),
+    ("for m in a b; do echo \"$m=$(cat /sys/module/$m/srcversion 2>/dev/null)\"; done", False),
+    ("cat /tmp/a 2>/dev/null || { sleep 1; cat /tmp/a; }", False),
 ])
 def test_write_detector(command, expected):
     assert writes(command) is expected

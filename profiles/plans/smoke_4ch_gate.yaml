@@ -1,7 +1,8 @@
 # smoke_4ch_gate.yaml — 4채널 상태 확인 (읽기 전용)
 #
 # 설정이 4채널인지, gstApp 이 그 4채널을 설정한 fps 로 처리하는지 읽기만 한다. 4채널을 켜는 시험이
-# 아니므로, 4채널이 아니거나 프레임이 빠지는 보드에서는 FAIL 이 맞다.
+# 아니므로 4채널이 아닌 보드에서는 FAIL 이 맞다. 채널 fps 가 설정에서 10% 넘게 벗어나거나(base.yaml 의
+# frame_flow.fps_tolerance_pct) LED 가 켜져 있어도 FAIL 이다.
 # 케이스를 더할 때도 읽기 전용이어야 한다 (tests/test_plans_read_only.py).
 
 name: "Four-Channel Readiness Gate (Read Only)"
