@@ -120,7 +120,7 @@ class TestBoardDown(unittest.TestCase):
                         text[os.path.basename(path)] = f.read()
                 self.assertEqual(json.loads(text["json"])["gate"].get("board_down"), board_down or None)
                 for name in ("html", "markdown_summary"):
-                    self.assertEqual("Board went down or rebooted (1)" in text[name], bool(board_down))
+                    self.assertEqual("Board lost or rebooted, or a reboot could not be ruled out (1)" in text[name], bool(board_down))
 
 
 class TestRenderReports(unittest.TestCase):

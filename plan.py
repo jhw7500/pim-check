@@ -108,7 +108,7 @@ class GateResult:
     fixed: list = field(default_factory=list)
     new_cases: list = field(default_factory=list)
     known_warns: list = field(default_factory=list)
-    board_down: list = field(default_factory=list)   # 지켜보는 중 보드가 꺼지거나 재부팅한 케이스
+    board_down: list = field(default_factory=list)   # 지켜보는 중 보드가 꺼졌거나 재부팅했거나 확인 못 한 케이스
 
 
 # ── Linting ──────────────────────────────────────────────────────
@@ -1133,7 +1133,8 @@ def evaluate_gate(plan: Plan,
          - fixed: 이전 FAIL, 이번 PASS
          - new_cases: baseline에 없음
       3. verdict:
-         - 지켜보는 중 보드가 꺼지거나 재부팅한 케이스가 있으면 → 합격선과 상관없이 FAIL
+         - 지켜보는 중 보드가 꺼지거나 재부팅했거나, 끊긴 뒤 재부팅했는지 확인하지 못한 케이스가
+           있으면 → 합격선과 상관없이 FAIL
          - fail_on_new_failure=true이고 regressions 있으면 → FAIL
          - 그 외 pass_rate < threshold_pass_rate → FAIL
          - 그 외 known_warns 있으면 → WARN, 없으면 → PASS
@@ -1225,7 +1226,7 @@ def _execution_to_dict(exe: CaseExecution) -> dict:
 
 def board_down_line(gate: GateResult) -> str:
     """합격선을 넘고도 실패한 이유 한 줄. board_down 이 있을 때만 쓴다."""
-    return f"Board went down or rebooted ({len(gate.board_down)}): {', '.join(gate.board_down)}"
+    return f"Board lost or rebooted, or a reboot could not be ruled out ({len(gate.board_down)}): {', '.join(gate.board_down)}"
 
 
 def _gate_result_to_dict(gate: GateResult) -> dict:

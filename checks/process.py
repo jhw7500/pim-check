@@ -51,7 +51,7 @@ def find_process(ssh, name: str) -> list[str]:
     다시 찾되, 프로그램 자신이거나 셸이 띄운 스크립트일 때만 인정한다. 인자에 이름이 들어 있을 뿐인
     `tail -f gstApp.log` 같은 프로세스를 실행 중으로 세면 죽은 프로그램이 통과한다.
     """
-    command_line = f"^([^ ]*sh )?([^ ]*/)?{name}(\\.sh)?( |$)"
+    command_line = f"^([^ ]*sh (-[^ c]+ )*)?([^ ]*/)?{name}(\\.sh)?( |$)"  # -c 뒤는 스크립트가 아니라 명령 문자열
     found = ssh.run(f"pgrep -x {name}") or ssh.run(f"pgrep -f '{command_line}'")
     return found.split() if found else []
 

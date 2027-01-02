@@ -3,6 +3,7 @@ tests/test_checks_process.py - ProcessCheck 단위 테스트
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -111,9 +112,12 @@ class _LocalShell:
 
 
 class TestFindProcess(unittest.TestCase):
-    """실제 프로세스를 띄워 명령줄 검색이 그 프로그램만 찾는지 본다. 이름은 comm 한도 15자를 넘긴다."""
+    """실제 프로세스를 띄워 명령줄 검색이 그 프로그램만 찾는지 본다. NAME 은 comm 한도 15자를 넘긴다.
 
-    NAME = "qaProbe_for_pim_check"
+    같은 서버에서 이 시험이 동시에 돌아도 서로의 프로세스를 보지 않게 이름에 pid 를 넣는다."""
+
+    NAME = f"qaProbe_for_pim_{os.getpid()}"
+    SHORT = f"qaProbe{os.getpid()}"
 
     def _found(self, argv, name=NAME):
         proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -133,6 +137,8 @@ class TestFindProcess(unittest.TestCase):
             for argv, expected in (
                 ([str(script), "12"], True),                       # 제품이 감시 스크립트를 띄우는 형태
                 (["/bin/bash", str(script)], True),
+                (["/bin/bash", "-x", "-u", str(script)], True),
+                (["bash", "-c", f"{self.NAME} () {{ :; }}; kill -STOP $$"], False),
                 (["tail", "-f", str(log)], False),
                 (["tail", "-f", "/dev/null", str(script)], False),
                 (["bash", "-c", f"kill -STOP $$; : {self.NAME}"], False),
@@ -142,10 +148,10 @@ class TestFindProcess(unittest.TestCase):
 
     def test_short_name_is_found_by_its_process_name(self):
         with tempfile.TemporaryDirectory() as tmp:
-            program = pathlib.Path(tmp, "qaProbeApp")
+            program = pathlib.Path(tmp, self.SHORT)
             program.symlink_to("/usr/bin/tail")
-            self.assertTrue(self._found([str(program), "-f", "/dev/null"], "qaProbeApp"))
-            self.assertFalse(self._found(["tail", "-f", "/dev/null", str(program)], "qaProbeApp"))
+            self.assertTrue(self._found([str(program), "-f", "/dev/null"], self.SHORT))
+            self.assertFalse(self._found(["tail", "-f", "/dev/null", str(program)], self.SHORT))
 
 
 class TestProcessCheckValidate(unittest.TestCase):
