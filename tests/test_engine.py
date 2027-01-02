@@ -279,7 +279,7 @@ class TestEngine:
 
     @patch("engine.time.sleep")
     def test_thermal_shutdown_timeout(self, mock_sleep):
-        """모니터링 중 SSH 끊김 → 복귀 안 됨 → 수집된 것으로 리포트"""
+        """모니터링 중 SSH 끊김 → 복귀 안 됨 → 표본이 없어도 실패 항목이 남는다"""
         from engine import Engine
 
         profile = dict(self.profile)
@@ -293,7 +293,8 @@ class TestEngine:
 
         # 타겟 복귀 못 했으므로 0개 수집
         assert collected == 0
-        assert results == []
+        assert [(r["name"], r["passed"]) for r in results] == [("board_connection", False)]
+        assert "BOARD_LOST" in results[0]["reason"]
 
     @patch("engine.time.sleep")
     def test_snapshot_retry_on_ssh_error_then_success(self, mock_sleep):

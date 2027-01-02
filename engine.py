@@ -13,6 +13,7 @@ _MEASUREMENT_RE = re.compile(r"(?<![A-Za-z0-9])\d+")
 
 from checks import checks_for_scope
 from checks.custom import failing_items as _custom_failing_items
+from setup import BOOT_ID_PATH, _BOOT_ID_RE
 from ssh import SshClient, SshTimeoutError, SshConnectionError
 from verify_retry import CPU_UNAVAILABLE, is_stabilization_reason
 
@@ -21,6 +22,8 @@ DEFAULT_SHUTDOWN_POLL = 60      # 1분
 # until_pass 모니터에서 동일한 '실제 fail'(비-stabilization)이 이만큼 연속 관측되면
 # 지속 결함으로 판단해 조기 종료한다(전 구간 대기 회피).
 STABLE_FAIL_SAMPLES = 3
+# 모니터가 끝난 뒤 접속을 확인하는 횟수. 짧은 끊김 하나를 보드가 꺼진 것으로 보지 않는다.
+FINAL_CONTACT_ATTEMPTS = 3
 
 
 def _all_passed(snap) -> bool:
@@ -84,6 +87,8 @@ class Engine:
         # None 이면 기존 validate 경로 그대로 (back-compat).
         self.emitter = emitter
         self.emit_context = emit_context or {}
+        # 이번 모니터의 접속: 한 번이라도 놓치면 "dropped", 복귀를 기다리다 포기하면 "lost"
+        self._link: str | None = None
 
     def run_snapshot(self, retries: int = 1) -> list:
         """모든 체크를 한 번 실행하고 결과 목록을 반환한다.
@@ -182,14 +187,66 @@ class Engine:
         )
         return sig or None
 
+    def _read_boot_id(self) -> str | None:
+        """현재 부팅의 boot_id. 읽지 못했거나 형식이 다르면 None."""
+        try:
+            out = self.ssh.run(f"cat {BOOT_ID_PATH}")
+        except (SshTimeoutError, SshConnectionError):
+            return None
+        out = out.strip() if isinstance(out, str) else ""
+        return out if _BOOT_ID_RE.fullmatch(out) else None
+
+    def _board_failure(self, boot_before: str | None, interval: int) -> str | None:
+        """모니터 동안 보드가 꺼졌거나 재부팅했으면 그 사유, 아니면 None."""
+        if self._link == "lost":
+            return f"BOARD_LOST: no recovery within {DEFAULT_SHUTDOWN_TIMEOUT}s"
+        for attempt in range(FINAL_CONTACT_ATTEMPTS):
+            if attempt:
+                time.sleep(interval)
+            if self.ssh.check_connectivity():
+                break
+            self._link = "dropped"
+        else:
+            return "BOARD_LOST: no connection at the end of monitoring"
+        boot_after = self._read_boot_id()
+        if boot_before and boot_after:
+            if boot_before != boot_after:
+                return f"BOARD_REBOOTED: boot_id changed during monitoring ({boot_before} -> {boot_after})"
+        elif self._link == "dropped":
+            return "BOARD_REBOOT_UNKNOWN: connection was lost and boot_id could not be compared"
+        return None
+
     def run_monitor(self, until_pass: bool = False,
                     duration_sec: int | None = None) -> tuple[list, int, int]:
+        """_sample_monitor 결과에, 그동안 보드가 꺼졌거나 재부팅했으면 실패 항목을 더한다.
+
+        표본은 접속될 때만 모이므로 표본만으로는 끊김이 드러나지 않는다. 판정하는 쪽은 모두
+        결과 목록의 실패만 보므로 여기서 항목으로 남긴다. `post_pass_fail` 은 verify retry 가
+        이 항목을 retry snapshot 위에 보존하게 한다(#170). 인자와 반환은 _sample_monitor 와 같다.
+        """
+        interval = self.profile["monitor"]["interval_sec"]
+        self._link = None
+        boot_before = self._read_boot_id()
+        results, collected, total = self._sample_monitor(until_pass, duration_sec)
+        reason = self._board_failure(boot_before, interval if interval > 0 else 5)
+        if reason is None and collected == 0:
+            reason = "NO_SAMPLES: nothing was checked during monitoring"
+        if reason:
+            print(f"  {reason}")
+            results = [*results, {
+                "name": "board_connection", "passed": False, "reason": reason,
+                "data": {}, "duration_ms": 0, "post_pass_fail": [reason],
+            }]
+        return results, collected, total
+
+    def _sample_monitor(self, until_pass: bool = False,
+                        duration_sec: int | None = None) -> tuple[list, int, int]:
         """지정된 duration 동안 interval마다 스냅샷을 수집한다.
 
         모니터링 중 SSH 연결 끊김(thermal shutdown 등)이 발생하면:
         1. 최대 10분간 복귀 대기 (1분 주기)
         2. 복귀하면 모니터링 계속
-        3. 타임아웃이면 수집된 결과로 리포트
+        3. 타임아웃이면 그때까지 수집한 결과를 돌려준다 (실패 표시는 run_monitor)
 
         until_pass=True (finalize-aware / sanity gate 모드):
             전 체크가 통과한 스냅샷이 처음 나오는 즉시 종료한다. duration 은 상한으로만
@@ -219,11 +276,12 @@ class Engine:
         while time.time() - start < duration:
             # 스냅샷 실행 전 연결 확인
             if self._detect_thermal_shutdown():
+                self._link = "dropped"
                 consecutive_failures += 1
                 if consecutive_failures >= 2:
                     # 2회 연속 연결 실패 → thermal shutdown 판단
-                    recovered = self._wait_for_recovery()
-                    if not recovered:
+                    if not self._wait_for_recovery():
+                        self._link = "lost"
                         break
                     consecutive_failures = 0
                     # 복귀 후 시간 재계산 — 남은 시간만큼 계속
