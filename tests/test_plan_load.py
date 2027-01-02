@@ -204,6 +204,13 @@ class TestLintPlan(unittest.TestCase):
                                              "monitor_full_cases": ["fhd_4ch"]}}
         self.assertEqual(lint_plan(plan), [])
 
+    def test_repeat_must_be_a_positive_integer(self):
+        for bad in (0, -1, "30", 1.5, True, None):
+            with self.subTest(bad=bad):
+                errors = lint_plan({**VALID_PLAN, "execution": {"repeat": bad}})
+                self.assertTrue(any("execution.repeat" in e for e in errors), errors)
+        self.assertEqual(lint_plan({**VALID_PLAN, "execution": {"repeat": 30}}), [])
+
     def test_monitor_cap_sec_must_be_int_or_null(self):
         plan = {**VALID_PLAN, "execution": {"monitor_cap_sec": "150"}}
         errors = lint_plan(plan)

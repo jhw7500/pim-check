@@ -4,7 +4,7 @@
 # checks
 
 ## Purpose
-QA 체크 모듈 디렉토리. `BaseCheck` 추상 클래스를 상속하는 13개 체크가 구현되어 있으며, `plugins/` 디렉토리를 통한 동적 플러그인 로드를 지원한다. `__init__.py`의 `ALL_CHECKS` 리스트가 등록 목록이고, normal engine은 `snapshot` scope만 실행한다.
+QA 체크 모듈 디렉토리. `BaseCheck` 추상 클래스를 상속하는 15개 체크가 구현되어 있으며, `plugins/` 디렉토리를 통한 동적 플러그인 로드를 지원한다. `__init__.py`의 `ALL_CHECKS` 리스트가 등록 목록이고, normal engine은 `snapshot` scope만 실행한다.
 
 ## Key Files
 
@@ -15,6 +15,7 @@ QA 체크 모듈 디렉토리. `BaseCheck` 추상 클래스를 상속하는 13�
 | `process.py` | `ProcessCheck` — 필수/선택 프로세스 실행 여부 + CPU 사용률 (pgrep + ps, gstApp 은 `/proc` 1초 구간) |
 | `cam_state.py` | `CamStateCheck` — `/tmp/cam_state/` 상태 파일·에러 스트릭 + BG_Check 감시자 heartbeat(`heartbeat_max_age_sec`, 기본 30s) 체크 |
 | `cam_health.py` | `CamHealthCheck` — gstApp 내장 camera-health v1 producer 스냅샷(`/run/pim-camera/gstApp.json`) 신선도 + FAIL observation + 기동 중 실패로 꺼진 채널 |
+| `boot_frames.py` | `BootFramesCheck` — 재부팅한 뒤 켜진 채널마다 첫 프레임이 온 시각을 누적 프레임 수로 셈하고, `limit_sec` 안에 왔는지와 재부팅 뒤 카메라 복구가 없었는지 판정. 실패하면 이번 부팅의 kern.log 를 `data.kern_log` 에 담는다. `reboot_same_config` 케이스만 켜며, 켜지 않은 케이스에서는 돌리지 않고 결과에도 남지 않는다 |
 | `frame_flow.py` | `FrameFlowCheck` — 같은 producer 스냅샷을 `sample_sec` 간격 2회 읽어 채널별 `enc_queue_input` 증가율(fps)을 edgeconf fps·enable 과 대조. 기본 OFF(`enabled: false`), 케이스 opt-out 은 `path: null`. 과도 상태는 `NEED_FRAME_FLOW` stabilization 토큰 |
 | `max9296_abi.py` | `Max9296AbiCheck` — max9296 드라이버 버전(modinfo) + prepare/health_raw sysfs ABI 상태 |
 | `thermal.py` | `ThermalCheck` — CPU/SoC 온도 (`/sys/devices/virtual/thermal/thermal_zone*/temp`) |

@@ -457,9 +457,7 @@ def test_execute_plan_keeps_full_plan_items_and_enables_frame_flow(plan_path):
     assert prof["checks"]["frame_flow"]["enabled"] is True
 
 
-def test_viewer_checklist_matches_quick_verify_profile(tmp_path, monkeypatch):
-    """run_start 의 케이스 체크리스트도 같은 profile 규칙을 따라야 한다 — 아니면
-    뷰어에 빠진 finalize 항목이 영원히 '대기'로 남는다."""
+def _run_start(plan_name, tmp_path, monkeypatch):
     events_dir = str(tmp_path / "events")
     monkeypatch.setattr(run_stream, "default_events_dir", lambda: events_dir)
     monkeypatch.setattr(plan_mod, "load_baseline", lambda ref, root: (None, None))
@@ -467,11 +465,24 @@ def test_viewer_checklist_matches_quick_verify_profile(tmp_path, monkeypatch):
         verdict="PASS", pass_rate=1.0, regressions=[], fixed=[], new_cases=[], known_warns=[]))
     monkeypatch.setattr(plan_mod, "render_reports", lambda *a, **k: [])
     monkeypatch.setattr(plan_mod, "execute_plan", lambda *a, **k: [])
-    args = argparse.Namespace(plan="quick_verify", host="192.168.0.5", user=None,
+    args = argparse.Namespace(plan=plan_name, host="192.168.0.5", user=None,
                               password=None, duration=None, quiet=True, until_pass=False)
     pim_check._run_plan(args)
     with open(os.path.join(events_dir, "current.jsonl"), encoding="utf-8") as f:
-        run_start = next(r for r in map(json.loads, f) if r["event_type"] == "run_start")
+        return next(r for r in map(json.loads, f) if r["event_type"] == "run_start")
+
+
+def test_viewer_checklist_matches_quick_verify_profile(tmp_path, monkeypatch):
+    """run_start 의 케이스 체크리스트도 같은 profile 규칙을 따라야 한다 — 아니면
+    뷰어에 빠진 finalize 항목이 영원히 '대기'로 남는다."""
+    run_start = _run_start("quick_verify", tmp_path, monkeypatch)
     names = [c["name"] for c in run_start["case_plans"]["multi_4ch_fhd"]["checklist"]]
     expected = [i["name"] for i in _items("multi_4ch_fhd") if not needs_finalized_recording(i)]
     assert names == expected
+
+
+def test_viewer_lists_every_run_of_a_repeated_plan(tmp_path, monkeypatch):
+    run_start = _run_start("reboot_repeat", tmp_path, monkeypatch)
+    names = [f"reboot_same_config ({n}/30)" for n in range(1, 31)]
+    assert run_start["cases"] == names and run_start["total_cases"] == 30
+    assert all(run_start["case_plans"][name]["desc"] for name in names)

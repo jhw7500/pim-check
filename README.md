@@ -349,6 +349,7 @@ python3 -m pytest tests/ -v    # 256 tests, 93% coverage
 | `smoke_4ch_gate` | 지금 4채널로 동작하는지 확인 (읽기 전용. 4채널이 아니거나, 채널 fps 가 설정에서 10% 넘게 벗어나거나, LED 가 켜져 있으면 FAIL) | — |
 | `recording_continuity` | 최근 30분의 녹화 파일이 켜진 채널마다 빠짐없이 있고 길이가 맞는지 확인 (읽기 전용, 길면 1시간) | — |
 | `long_watch` | 12시간 동안 채널별 fps, 재부팅, gstApp 재시작을 지켜보고 gstApp 메모리를 적음 (읽기 전용, `--long-lease true` 예약 필요) | ✅ |
+| `reboot_repeat` | 같은 설정으로 30번 재부팅하며 채널별 첫 프레임 시각과 성공 여부를 적음 (설정은 그대로, 한 번이라도 실패하면 FAIL) | — |
 | `comprehensive` | 채널 × 해상도 × 설정 종합 검증 (multi-channel, gate) | — |
 | `channel_verify` | vflip/hflip/ae 토글 (720p+fhd) | ✅ |
 | `nightly` | 야간 전수 회귀 | — |

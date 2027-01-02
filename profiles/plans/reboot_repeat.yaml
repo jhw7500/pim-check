@@ -1,0 +1,39 @@
+# reboot_repeat.yaml — 같은 설정으로 30번 재부팅
+#
+# 재부팅할 때마다 켜진 채널의 첫 프레임까지 걸린 시간을 적는다. 한 번이라도 프레임이 늦거나 오지 않거나,
+# 제품이 카메라를 되살려야 했거나, 기본 점검이 실패하면 plan 이 실패한다. 실패해도 30번을 채우고,
+# 보드가 재부팅에서 돌아오지 않으면 거기서 멈춘다. 보드의 설정은 바꾸지 않는다.
+#
+# 채널별 시간은 JSON 보고서의 executions[].results[] 중 boot_frames 의 data.first_frame_sec 에,
+# 실패한 부팅의 커널 로그는 data.kern_log 에 있다.
+#
+# 한 번에 재부팅 시간과 준비 시간을 더해 3~6분으로 보면 1시간 30분~3시간이다(추정, 재지 않았다).
+#   scripts/with_pim_board.sh --for 6h --purpose "reboot repeat" -- \
+#     python3 pim_check.py --plan reboot_repeat
+
+name: "Reboot Repeat: 30 Boots"
+description: "같은 설정으로 30번 재부팅하며 채널별 첫 프레임 시각과 성공 여부를 적는 점검"
+version: 1
+
+cases:
+  regression:
+    - reboot_same_config
+
+execution:
+  repeat: 30
+  stop_on_fail: false
+  case_retry: 0
+
+gate:
+  threshold_pass_rate: 1.0
+  allow_known_issue: false
+
+reports:
+  - format: html
+    path: reports/reboot_repeat/{timestamp}.html
+  - format: junit
+    path: reports/reboot_repeat/{timestamp}.xml
+  - format: json
+    path: reports/reboot_repeat/{timestamp}.json
+  - format: markdown_summary
+    path: reports/reboot_repeat/{timestamp}.md

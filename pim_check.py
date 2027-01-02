@@ -284,7 +284,7 @@ def _run_plan(args) -> int:
     # --- 실시간 JSONL 이벤트 스트림 (best-effort; 실패해도 plan 실행 불변) ---
     # 기존 *_results.json 출력/CLI 동작은 그대로 두고, 관측 레이어만 덧붙인다.
     from event_session import EventSession
-    from plan import resolve_cases as _resolve_cases
+    from plan import plan_runs as _plan_runs
     import datetime as _dt
 
     run_id = _dt.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -297,9 +297,10 @@ def _run_plan(args) -> int:
             return None
 
     try:
-        _all_cases = [c for _sec, c in _resolve_cases(plan, PROFILES_DIR)]
+        _profile_names = {name: case for _sec, case, name in _plan_runs(plan, PROFILES_DIR)}
     except Exception:
-        _all_cases = []
+        _profile_names = {}
+    _all_cases = list(_profile_names)
 
     _stats = {"completed": 0, "pass": 0, "fail": 0, "dur": 0.0}
     _cur = {"case": None}  # 현재 실행 중 case — 실시간 fail 이벤트 컨텍스트용.
@@ -333,7 +334,8 @@ def _run_plan(args) -> int:
         """케이스 설명 + 검증 항목(custom_commands) 추출 (best-effort)."""
         try:
             # 실행과 같은 plan 규칙(skip_finalize_checks 등)으로 체크리스트를 만든다.
-            prof = plan_runtime_profile(plan, load_profile(PROFILES_DIR, case=case_name))
+            prof = plan_runtime_profile(plan, load_profile(
+                PROFILES_DIR, case=_profile_names.get(case_name, case_name)))
         except Exception:
             return None, None
         desc = prof.get("description") or prof.get("name")

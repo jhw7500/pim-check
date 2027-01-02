@@ -31,6 +31,8 @@ DEFAULT_EXECUTION: dict[str, Any] = {
     "retry_wait_sec": 0,
     "reboot_wait_sec": 300,
     "wait_between_cases": 0,
+    # 케이스 목록 전체를 되풀이하는 횟수. 2 이상이면 케이스 이름 뒤에 회차가 붙는다 (plan_runs).
+    "repeat": 1,
     # plan-level 모니터 상한(초). 설정 시 각 case 의 monitor.duration_sec 을 이 값으로
     # cap(min) 한다 — case 가 명시한 0(snapshot)은 그대로 0 유지(덮어쓰지 않음).
     # smoke 같은 sanity gate 에서 카메라 case 모니터를 짧게. None 이면 cap 없음(기존 동작).
@@ -278,6 +280,9 @@ def lint_plan(plan_dict: dict[str, Any]) -> list[str]:
                     errors.append(f"execution.{key}은 정수여야 합니다.")
                 elif key in exec_cfg and exec_cfg[key] < 0:
                     errors.append(f"execution.{key}은 0 이상이어야 합니다.")
+            repeat = exec_cfg.get("repeat", 1)
+            if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
+                errors.append("execution.repeat은 1 이상의 정수여야 합니다.")
             full = exec_cfg.get("monitor_full_cases")
             if full is not None and (
                     not isinstance(full, list)
@@ -460,6 +465,18 @@ def resolve_cases(plan: Plan, profiles_dir: str) -> list[tuple[str, str]]:
     result = [("regression", n) for n in regression_names]
     result += [("delta", n) for n in delta_names]
     return result
+
+
+def plan_runs(plan: Plan, profiles_dir: str) -> list[tuple[str, str, str]]:
+    """실행할 차례대로 (section, 케이스 이름, 보고에 쓸 이름)을 돌려준다.
+
+    execution.repeat 이 2 이상이면 케이스 목록 전체를 그만큼 되풀이하고, 보고에 쓸 이름을
+    "케이스 (3/30)" 으로 적어 회차마다 다른 결과로 남긴다.
+    """
+    resolved = resolve_cases(plan, profiles_dir)
+    repeat = plan.execution.get("repeat", 1)
+    return [(section, name, f"{name} ({n}/{repeat})" if repeat > 1 else name)
+            for n in range(1, repeat + 1) for section, name in resolved]
 
 
 def _collect_available_cases(profiles_dir: str) -> list[str]:
@@ -661,7 +678,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
                  cli_args: dict | None = None,
                  progress: Callable | None = None,
                  on_case_start: Callable | None = None) -> list[CaseExecution]:
-    """Plan 실행 — resolve_cases 순서대로 case 단위 실행.
+    """Plan 실행 — plan_runs 순서대로 case 단위 실행.
 
     각 case별:
       1. load_profile(profiles_dir, case=case_name) — base + case YAML 머지
@@ -698,12 +715,12 @@ def execute_plan(plan: Plan, profiles_dir: str,
     from config import load_profile
     from setup import hold_stop_signals
 
-    resolved = resolve_cases(plan, profiles_dir)
-    total = len(resolved)
+    runs = plan_runs(plan, profiles_dir)
+    total = len(runs)
 
     # monitor_full_cases 오타는 drift 감시를 조용히 끈다 — 케이스 시작 전에 거부.
     full_monitor = set(plan.execution.get("monitor_full_cases") or [])
-    unknown_full = sorted(full_monitor - {cn for _section, cn in resolved})
+    unknown_full = sorted(full_monitor - {cn for _section, cn, _name in runs})
     if unknown_full:
         raise ValueError(
             f"execution.monitor_full_cases 에 플랜에 없는 케이스: {', '.join(unknown_full)}")
@@ -714,7 +731,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
     # 신호 없이 두 대가 오염되므로 케이스 시작 전에 멈춘다. 혼합 타겟이 실제로
     # 필요해지면 스냅샷·teardown 을 (host, path) 단위로 분할할 것(이슈 (a)안).
     _hosts: dict[str, str] = {}
-    for _section, _cn in resolved:
+    for _section, _cn in resolve_cases(plan, profiles_dir):
         try:
             _prof = load_profile(profiles_dir, case=_cn)
         except FileNotFoundError:
@@ -770,7 +787,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
     loop_error: Exception | None = None
 
     try:
-        for idx, (section, case_name) in enumerate(resolved, 1):
+        for idx, (section, profile_name, case_name) in enumerate(runs, 1):
             t0 = time.monotonic()
 
             # case 시작 훅 (선택) — 이벤트 스트림의 case_start emit 지점.
@@ -779,7 +796,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
 
             # case profile 로드
             try:
-                case_profile = load_profile(profiles_dir, case=case_name)
+                case_profile = load_profile(profiles_dir, case=profile_name)
             except FileNotFoundError as exc:
                 executions.append(CaseExecution(
                     section=section, case_name=case_name,
@@ -840,7 +857,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
                     ssh, runtime, case_name, engine_factory, setup_factory,
                     monitor_cap_sec=plan.execution.get("monitor_cap_sec"),
                     monitor_until_pass=(plan.execution.get("monitor_until_pass", False)
-                                        and case_name not in full_monitor),
+                                        and profile_name not in full_monitor),
                     mgr_holder=_mgr_holder,
                     written_since_reset=written_since_reset,
                 )
@@ -885,7 +902,8 @@ def execute_plan(plan: Plan, profiles_dir: str,
                         # next case could be measured against a contaminated board.
                         fault_recovery_failed = True
                         passed = False
-                        error = f"FAULT_RECOVERY_UNVERIFIED: {case_name}: {_exc}"
+                        error = (f"FAULT_RECOVERY_UNVERIFIED: {case_name}: {_exc}"
+                                 + (f"; {error}" if error else ""))
                         print(f"[plan recovery] ERROR: {error}; stop campaign")
                 retries_used = attempt
                 if fault_recovery_failed:
