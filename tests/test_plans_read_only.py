@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 import verify_retry
+from checks.frame_flow import frame_flow_command
 from config import load_profile
 from engine import Engine
 from plan import execute_plan, load_plan, resolve_cases
@@ -136,6 +137,7 @@ def test_four_channel_gate_accepts_a_four_channel_board(tmp_path):
 @pytest.mark.parametrize("bus, channel, key, value, expected", [
     ("i2c2", "ch0", "enable", False, ["CH0 활성 상태"]),
     ("i2c2", "ch1", "enable", None, ["CH1 활성 상태"]),
+    ("i2c2", "ch1", "enable", "true", ["CH1 활성 상태"]),
     ("i2c1", "ch2", "enable", False, ["CH2 활성 상태"]),
     ("i2c1", "ch3", "enable", False, ["CH3 활성 상태"]),
     ("i2c1", "ch3", "led_flash", {"enable": True}, ["4채널 LED 모두 OFF"]),
@@ -156,3 +158,35 @@ def test_four_channel_gate_rejects_bad_camera_settings(key, value, tmp_path):
     conf = _edgeconf()
     conf["VHL_CAM"][key] = value
     assert _failed(conf, tmp_path) == ["해상도와 fps 가 양수"]
+
+
+class RunningBoard(RecordingBoard):
+    """설정 파일은 4채널이고 gstApp 은 앞에서부터 running 개 채널만 돌리는 보드."""
+
+    def __init__(self, flow_command, running):
+        super().__init__()
+        self.flow_command, self.running = flow_command, running
+
+    def _snapshot(self, second):
+        channels = [{"block": "gstreamer", "scope": {"kind": "channel", "id": f"ch{n}"},
+                     "status": "OK" if n < self.running else "N/A", "code": "OK" if n < self.running else "DISABLED",
+                     "evidence": [{"name": "enc_queue_input", "value": 30 * second}] if n < self.running else []}
+                    for n in range(4)]
+        return json.dumps({"pid": 1, "boot_id": "b", "sequence": second, "observed_monotonic_ms": 1000 * second,
+                           "observations": channels})
+
+    def run(self, command, *args, **kwargs):
+        if command == self.flow_command:
+            return f"A={self._snapshot(1)}\nB={self._snapshot(4)}\nE=[30,true,true,true,true]\n"
+        return super().run(command, *args, **kwargs)
+
+
+@pytest.mark.parametrize("running, passed", [(4, True), (2, False)])
+def test_four_channel_gate_compares_the_settings_with_the_running_channels(running, passed):
+    """설정만 4채널로 바꾸고 재시작하지 않은 보드는 통과하지 못한다."""
+    profile = load_profile(PROFILES, case="qa_4ch_readonly_gate")
+    flow = profile["checks"]["frame_flow"]
+    board = RunningBoard(frame_flow_command(flow["path"], flow["sample_sec"]), running)
+    result = {r["name"]: r for r in Engine(board, profile).run_snapshot()}["frame_flow"]
+    assert result["passed"] is passed, result["reason"]
+    assert ("ch2 enabled in edgeconf but gstApp reports DISABLED" in result["reason"]) is not passed

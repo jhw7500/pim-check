@@ -14,7 +14,9 @@ cases:
 
 execution:
   stop_on_fail: false
-  case_retry: 0              # 한 번 읽은 상태를 그대로 보고한다
+  # 실패한 케이스를 다시 돌리지 않는다. 다만 프로세스가 아직 안 뜬 것처럼 준비 중으로 보이는
+  # 실패는 verify_retry.py 가 60초 간격으로 두 번까지 다시 읽는다.
+  case_retry: 0
 
 gate:
   threshold_pass_rate: 1.0

@@ -1,6 +1,7 @@
 # smoke_4ch_gate.yaml — 4채널 상태 확인 (읽기 전용)
 #
-# 지금 설정이 4채널인지 읽기만 한다. 4채널을 켜는 시험이 아니므로, 4채널이 아닌 보드에서는 FAIL 이 맞다.
+# 설정이 4채널인지, gstApp 이 그 4채널을 설정한 fps 로 처리하는지 읽기만 한다. 4채널을 켜는 시험이
+# 아니므로, 4채널이 아니거나 프레임이 빠지는 보드에서는 FAIL 이 맞다.
 # 케이스를 더할 때도 읽기 전용이어야 한다 (tests/test_plans_read_only.py).
 
 name: "Four-Channel Readiness Gate (Read Only)"
@@ -14,7 +15,9 @@ cases:
 
 execution:
   stop_on_fail: false
-  case_retry: 0              # 한 번 읽은 상태를 그대로 보고한다
+  # 실패한 케이스를 다시 돌리지 않는다. 다만 프로세스가 아직 안 뜬 것처럼 준비 중으로 보이는
+  # 실패는 verify_retry.py 가 60초 간격으로 두 번까지 다시 읽는다.
+  case_retry: 0
 
 gate:
   threshold_pass_rate: 1.0
