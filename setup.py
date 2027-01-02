@@ -7,8 +7,10 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import time
+from typing import Callable
 
 from checks.process import find_process
 
@@ -463,6 +465,32 @@ def readiness_kwargs(profile: dict) -> dict:
         # (camera_init_required: false 면 AE 정착도 끈다 — 게이트 일관성).
         "ready_ae_targets": ae_settle_targets(profile) if is_camera else [],
     }
+
+
+def hold_stop_signals() -> Callable[[], bool]:
+    """SIGTERM·SIGINT 를 무시하게 하고, 원래 처리기로 되돌리는 함수를 돌려준다.
+    그 함수는 그동안 중지 신호가 왔는지 알려 준다.
+
+    시험 전 원본 설정은 이 프로세스의 메모리에만 있다. 복원이 중지 신호로 끊기면 다시 구할 수
+    없고, 바뀐 설정이 남은 보드의 예약이 풀린다. 신호 처리기를 바꾸므로 주 스레드에서만 부른다.
+    """
+    received = False
+
+    def note(_signum, _frame):
+        nonlocal received
+        received = True
+        try:
+            os.write(2, b"[teardown] stop signal ignored until the board settings are restored\n")
+        except OSError:  # 출력이 끊겼어도 복원은 계속한다
+            pass
+
+    old = {sig: signal.signal(sig, note) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    def release():
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+        return received
+    return release
 
 
 class SetupManager:
@@ -1207,11 +1235,24 @@ class SetupManager:
         prev_boot_id = self._read_boot_id()
         print(f"Sending reboot... (boot_id {prev_boot_id or 'unavailable'})")
         try:
-            self.ssh.run("reboot")
-        except Exception:
-            pass  # reboot 시 SSH 연결 끊김은 정상
-        time.sleep(10)  # 셧다운 대기
-        self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
+            try:
+                self.ssh.run("reboot")
+            except Exception:
+                pass  # reboot 시 SSH 연결 끊김은 정상
+            time.sleep(10)  # 셧다운 대기
+            self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
+        except KeyboardInterrupt:
+            # 꺼진 보드에는 원본 설정을 되돌릴 수 없고, 보드의 .bak 은 이 부팅에서 케이스
+            # 설정으로 바뀐다. 기다림을 마저 끝낸 뒤 중지해야 호출자의 복원이 성공한다.
+            release_stop_signals = hold_stop_signals()
+            try:
+                print("Stop requested — waiting for the reboot to finish before restoring")
+                self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
+            except Exception as exc:
+                print(f"WARNING: reboot not confirmed after the stop request: {exc}")
+            finally:
+                release_stop_signals()
+            raise
 
     def reset_and_wait(self, mode: str, stabilize_sec: int, *,
                        ord_changed: bool, source_changed: bool = False,

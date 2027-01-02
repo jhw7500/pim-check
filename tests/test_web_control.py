@@ -99,7 +99,8 @@ def test_stop_run_terminates_process(tmp_path, monkeypatch):
     assert code == 200 and body["stopped"] is True and body["pid"] == proc.pid
     proc.wait(timeout=5)
     assert proc.poll() is not None
-    assert run_control.read_control(str(tmp_path)) is None  # 정리됨
+    assert run_control.active_pid(str(tmp_path)) is None
+    assert run_control.read_control(str(tmp_path)) is None  # 끝난 런은 상태를 읽을 때 정리된다
 
 
 def test_control_status_shape(tmp_path, monkeypatch):

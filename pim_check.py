@@ -41,7 +41,7 @@ from checks.custom import item_results as _custom_item_results
 from config import load_profile
 from engine import Engine
 from reporter import Reporter
-from setup import SetupManager, readiness_kwargs
+from setup import SetupManager, hold_stop_signals, readiness_kwargs
 from ssh import SshClient
 from verify_retry import run_verify_with_retry
 
@@ -497,6 +497,17 @@ def _run_plan(args) -> int:
     return verdict_to_exit.get(gate_result.verdict, 1)
 
 
+def _restore_board(setup_mgr, setup_config: dict, teardown_config: dict) -> None:
+    """바꾼 설정과 주입한 장애를 되돌린다. 그동안 온 중지 신호는 되돌린 뒤에 따른다."""
+    release_stop_signals = hold_stop_signals()
+    try:
+        setup_mgr.run_teardown(setup_config, teardown_config)
+    finally:
+        stopped = release_stop_signals()
+    if stopped:  # --all, --watch 가 다음 실행을 시작하지 않게 한다
+        raise KeyboardInterrupt("stopped after the board settings were restored")
+
+
 def run_case(case_name, host, user, password, duration, save_json=False,
              save_html=False, save_history=False, webhook_url=None,
              quiet=False, save_junit=False) -> int:
@@ -544,22 +555,25 @@ def run_case(case_name, host, user, password, duration, save_json=False,
         try:
             setup_changed = setup_mgr.run_setup(
                 setup_config, **readiness_kwargs(profile))
-        except Exception as e:
-            print(f"ERROR: Setup failed - {e}")
+        except (Exception, KeyboardInterrupt) as e:
+            # 준비 중에 중지해도 이미 바꾼 설정은 되돌린 뒤 중지한다.
+            stopped = isinstance(e, KeyboardInterrupt)
+            print(f"{'Setup stopped' if stopped else 'ERROR: Setup failed'} - {e}")
             # Never compete with a camera13 request whose result is unknown.
             if getattr(setup_mgr, "_recovery_outcome_uncertain", False) is True:
                 print(f"ERROR: FAULT_RECOVERY_UNVERIFIED after setup: {e}")
                 return EXIT_RECOVERY_UNVERIFIED
             # A refusal before any mutation must not restore an old backup.
-            if getattr(setup_mgr, "_setup_mutation_attempted", None) is False:
-                return 1
-            # Either config application or fault injection may have started.
-            # A missing recovery_command does not mean no config needs restore.
-            try:
-                setup_mgr.run_teardown(setup_config, profile.get("teardown") or {})
-            except Exception as recovery_exc:
-                print(f"ERROR: FAULT_RECOVERY_UNVERIFIED after setup: {recovery_exc}")
-                return EXIT_RECOVERY_UNVERIFIED
+            if getattr(setup_mgr, "_setup_mutation_attempted", None) is not False:
+                # Either config application or fault injection may have started.
+                # A missing recovery_command does not mean no config needs restore.
+                try:
+                    _restore_board(setup_mgr, setup_config, profile.get("teardown") or {})
+                except Exception as recovery_exc:
+                    print(f"ERROR: FAULT_RECOVERY_UNVERIFIED after setup: {recovery_exc}")
+                    return EXIT_RECOVERY_UNVERIFIED
+            if stopped:
+                raise
             return 1
 
     cleanup_failure = None
@@ -584,8 +598,8 @@ def run_case(case_name, host, user, password, duration, save_json=False,
         teardown_config = profile.get("teardown") or {}
         if (setup_config and setup_changed) or teardown_config.get("recovery_command"):
             try:
-                setup_mgr.run_teardown(
-                    setup_config if setup_changed else {}, teardown_config)
+                _restore_board(
+                    setup_mgr, setup_config if setup_changed else {}, teardown_config)
             except Exception as exc:
                 cleanup_failure = exc
                 print(f"ERROR: FAULT_RECOVERY_UNVERIFIED: {exc}")

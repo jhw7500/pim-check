@@ -209,10 +209,10 @@ def restoring():
     proc.wait()
 
 
-@pytest.mark.parametrize("host, survives", [(BOARD, True), (OTHER, False)])
+@pytest.mark.parametrize("host", [BOARD, OTHER])
 @pytest.mark.parametrize("multi", [False, True], ids=["single", "multi"])
-def test_stop_lets_a_reserved_run_restore_the_board(dash, monkeypatch, restoring, host, survives, multi):
-    """복원이 3초를 넘어도 예약한 런은 죽이지 않는다. 예약하지 않은 런은 지금처럼 강제 종료한다."""
+def test_stop_lets_the_run_restore_the_board(dash, monkeypatch, restoring, host, multi):
+    """복원이 오래 걸려도 런을 죽이지 않는다. 예약하지 않고 시작한 런도 같다."""
     def spawn(events_dir, *_a):
         os.makedirs(events_dir, exist_ok=True)
         return restoring.pid
@@ -224,17 +224,17 @@ def test_stop_lets_a_reserved_run_restore_the_board(dash, monkeypatch, restoring
     assert code == 200 and body["stopped"] and body["pid"] == restoring.pid
     assert restoring.stdout.readline() == "term\n"
     time.sleep(0.2)
-    assert (restoring.poll() is None) is survives
+    assert restoring.poll() is None
     again = v.start_run({"plan": "smoke", **({"targets": [target]} if multi else target)})[0]
-    assert again == (409 if survives else 200)  # 복원 중에는 새로 시작하지 않는다
+    assert again == 409  # 복원 중에는 새로 시작하지 않는다
 
 
-@pytest.mark.parametrize("host, survives", [(BOARD, True), (OTHER, False)])
+@pytest.mark.parametrize("host", [BOARD, OTHER])
 @pytest.mark.parametrize("failure, status", [(v.ReservationRefused("예약 거절"), 409), (OSError("디스크 부족"), 500)],
                          ids=["refused", "oserror"])
-def test_failed_multi_start_lets_a_reserved_run_restore_the_board(
-        dash, monkeypatch, restoring, host, survives, failure, status):
-    """뒤 대상이 시작하지 못해 앞 대상을 끝낼 때도 예약한 런은 죽이지 않고, 중지 중임을 알린다."""
+def test_failed_multi_start_lets_the_first_run_restore_the_board(
+        dash, monkeypatch, restoring, host, failure, status):
+    """뒤 대상이 시작하지 못해 앞 대상을 끝낼 때도 죽이지 않고, 중지 중임을 알린다."""
     def spawn(events_dir, clean, _until_pass):
         if clean["host"] != host:
             raise failure
@@ -247,10 +247,9 @@ def test_failed_multi_start_lets_a_reserved_run_restore_the_board(
     assert code == status and str(failure) in body["error"]
     assert restoring.stdout.readline() == "term\n"
     time.sleep(0.2)
-    assert (restoring.poll() is None) is survives
-    assert (f"{host} 시험은 중지하는 중" in body["error"]) is survives
-    again = v.stop_run({"host": host})[1]["stopped"]
-    assert again is survives  # 복원 중인 런은 화면에 남아 있다
+    assert restoring.poll() is None
+    assert f"{host} 시험은 중지하는 중" in body["error"]
+    assert v.stop_run({"host": host})[1]["stopped"]  # 복원 중인 런은 화면에 남아 있다
 
 
 def test_control_status_tells_the_page_what_to_ask(dash):

@@ -27,7 +27,6 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -152,7 +151,7 @@ def start_run(params: dict) -> tuple[int, dict]:
             return 500, {"ok": False, "error": f"spawn 실패: {e}"}
         run_control.write_control(events_dir, {
             "pid": pid, "plan": clean["plan"], "host": clean["host"],
-            "started_at": time.time(), "board": run_control.reserved_board(clean["host"]),
+            "started_at": time.time(),
         })
     return 200, {"ok": True, "pid": pid, "plan": clean["plan"], "host": clean["host"]}
 
@@ -331,26 +330,16 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
                 run_control.write_control(per_dir, {
                     "pid": pid, "plan": clean["plan"], "host": clean["host"],
                     "started_at": time.time(),
-                    "board": run_control.reserved_board(clean["host"]),
                 })
         except Exception as e:  # noqa: BLE001 — spawn 실패는 클라이언트에 그대로 보고
             spawn_failure = e
-        # 의도적으로 with 블록 종료 — cleanup 의 SIGTERM 대기(최대 3s)를 락 밖에서
-        # 진행해 다른 /start 요청이 우리 cleanup 동안 막히지 않도록 한다.
-        # cleanup 대상 host 가 그 사이 다시 /start 되면 런이 살아있는 동안만 409.
 
-    # 에러 cleanup 은 lock 밖에서 병렬 실행 — 라거드 자식 1개가 다른 자식의
-    # 종료를 막지 않고, lock 도 점유하지 않는다. waitpid 는 쓰지 않는다 — 요청
-    # 핸들러 스레드의 blocking wait 가 서버 응답을 지연시킨다. pid_alive 폴링으로.
+    # 먼저 시작한 런도 끝낸다. 설정을 되돌리는 동안 같은 host 를 다시 /start 하면 409.
     if spawn_failure is not None:
-        if started:
-            with ThreadPoolExecutor(max_workers=len(started)) as cleanup_ex:
-                list(cleanup_ex.map(
-                    lambda s: _end_run(run_stream.target_events_dir(base_events_dir, s["host"]),
-                                       s["pid"], run_control.reserved_board(s["host"])), started))
-        restoring = [s["host"] for s in started if run_control.reserved_board(s["host"])]
-        note = (f" — 먼저 시작한 {', '.join(restoring)} 시험은 중지하는 중이며, "
-                "설정을 되돌린 뒤 예약이 풀립니다") if restoring else ""
+        for s in started:
+            _end_run(s["pid"])
+        note = (f" — 먼저 시작한 {', '.join(s['host'] for s in started)} 시험은 중지하는 중이며, "
+                "설정을 되돌린 뒤 끝납니다") if started else ""
         if isinstance(spawn_failure, ReservationRefused):
             return 409, {"ok": False, "error": f"{spawn_failure}{note}"}
         return 500, {"ok": False, "error": f"spawn 실패: {spawn_failure}{note}",
@@ -360,34 +349,13 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
     return 200, {"ok": True, "started": started}
 
 
-def _terminate_pid(pid: int) -> None:
-    """SIGTERM → 최대 3s pid_alive 폴링 → 살아있으면 SIGKILL. control 정리는 caller.
+def _end_run(pid: int) -> None:
+    """런에 SIGTERM 만 보낸다. 강제로 죽이지 않는다.
 
-    bulk stop / spawn 실패 cleanup 양쪽이 자식 종료의 단일 규칙을 공유하도록
-    분리. 폴링 간격 100ms × 30회 ≈ 3초 (POSIX signal 전달 + graceful exit
-    예산). waitpid 대신 pid_alive 폴링: 요청 핸들러 스레드에서 blocking wait
-    가 응답 지연을 만든다.
-    """
-    _signal_pid(pid, signal.SIGTERM)
-    for _ in range(30):
-        if not run_control.pid_alive(pid):
-            return
-        time.sleep(0.1)
-    if run_control.pid_alive(pid):
-        _signal_pid(pid, signal.SIGKILL)
-
-
-def _end_run(events_dir: str, pid: int, board: str | None) -> None:
-    """런을 끝내고 control 을 지운다. 예약하고 시작한 런은 SIGTERM 만 보낸다.
-
-    강제로 죽이면 설정을 되돌리지 못한 채 예약이 풀려 다음 사람이 바뀐 보드를 쓰게 된다.
+    시험 전 원본 설정은 그 프로세스의 메모리에만 있어, 죽이면 보드에 시험 설정이 남는다.
     복원이 끝날 때까지는 실행 중으로 남고, control 은 그 뒤 active_pid 가 지운다.
     """
-    if board:
-        _signal_pid(pid, signal.SIGTERM)
-    else:
-        _terminate_pid(pid)
-        run_control.clear_control(events_dir)
+    _signal_pid(pid, signal.SIGTERM)
 
 
 def _stop_in_events_dir(events_dir: str) -> dict:
@@ -406,7 +374,7 @@ def _stop_in_events_dir(events_dir: str) -> dict:
     if not isinstance(pid, int) or not run_control.pid_alive(pid):
         run_control.clear_control(events_dir)
         return {"stopped": False, "pid": None, "note": "관리 중인 런 없음"}
-    _end_run(events_dir, pid, info.get("board"))
+    _end_run(pid)
     return {"stopped": True, "pid": pid}
 
 
@@ -432,24 +400,11 @@ def stop_run(params: dict | None = None) -> tuple[int, dict]:
         for h in hosts:
             if not run_control.is_valid_host(h):
                 return 400, {"ok": False, "error": f"invalid host: {h!r}"}
-        # 병렬 stop — 순차 실행 시 host 마다 3s 까지 SIGTERM 대기가 누적돼 4 host
-        # 비응답 시 응답이 최대 12s 까지 지연된다. 각 stop 은 독립이라 thread pool
-        # 로 안전하게 병렬화 — max 응답 시간 ≈ 3s.
         # 빈 targets:[] 는 idempotent stop 으로 200 반환 (start 쪽 빈 list 거부와의
         # 의도된 비대칭): /stop 은 멱등성을 우선 — "혹시 실행 중이면 멈춰라" 가
         # 자연스러운 시맨틱.
-        results: list[dict] = []
-        if hosts:
-            with ThreadPoolExecutor(max_workers=len(hosts)) as ex:
-                # host → Future 직접 매핑 — 입력 host 순서를 그대로 보존해 결과
-                # 수집 시 동일 순서로 .result() 호출.
-                future_by_host = {
-                    h: ex.submit(_stop_in_events_dir,
-                                 run_stream.target_events_dir(base, h))
-                    for h in hosts
-                }
-                for h in hosts:
-                    results.append({"host": h, **future_by_host[h].result()})
+        results = [{"host": h, **_stop_in_events_dir(run_stream.target_events_dir(base, h))}
+                   for h in hosts]
         return 200, {"ok": True, "stopped": results}
 
     # (2) per-host stop
@@ -1041,7 +996,7 @@ async function stopRun(){
   try{
     const r=await fetch('/stop',{method:'POST'});
     const d=await r.json();
-    if(d.ok){ cmsg(d.stopped?('중지 요청됨 (pid '+d.pid+')'):'관리 중인 런 없음','ok'); setCtrlActive(false); }
+    if(d.ok){ cmsg(d.stopped?('중지 요청됨 (pid '+d.pid+'). 설정을 되돌릴 때까지 실행 중으로 보입니다'):'관리 중인 런 없음','ok'); setCtrlActive(false); }
     else cmsg('실패: '+(d.error||r.status),'err');
   }catch(e){ cmsg('요청 오류: '+e,'err'); }
 }
@@ -1304,7 +1259,7 @@ async function stopAll(){
       if(msg){ msg.textContent='Stop All 실패: '+(res.body.error || ('HTTP '+res.status)); msg.className='cmsg err'; }
       alert('Stop All 실패: '+(res.body.error || ('HTTP '+res.status)));
     } else {
-      if(msg){ msg.textContent='완료 — '+running.length+' host stop 요청됨'; msg.className='cmsg ok'; }
+      if(msg){ msg.textContent='완료 — '+running.length+' host stop 요청됨. 설정을 되돌릴 때까지 실행 중으로 보입니다'; msg.className='cmsg ok'; }
     }
   } finally { btn.disabled = false; }
 }
