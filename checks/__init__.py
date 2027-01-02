@@ -7,6 +7,7 @@ import os
 from checks.process import ProcessCheck
 from checks.cam_state import CamStateCheck
 from checks.cam_health import CamHealthCheck
+from checks.boot_frames import BootFramesCheck
 from checks.frame_flow import FrameFlowCheck
 from checks.legacy import LegacyFileCheck
 from checks.max9296_abi import Max9296AbiCheck
@@ -24,6 +25,7 @@ ALL_CHECKS = [
     ProcessCheck(),
     CamStateCheck(),
     CamHealthCheck(),
+    BootFramesCheck(),
     FrameFlowCheck(),
     LegacyFileCheck(),
     Max9296AbiCheck(),

@@ -9,6 +9,14 @@ class BaseCheck(ABC):
     name: str = "unnamed"
     scope: str = "snapshot"
 
+    def wanted(self, config: dict) -> bool:
+        """이 설정에서 돌릴지. False 면 돌리지 않고 결과에도 남기지 않는다."""
+        return True
+
+    def after_failure(self, ssh) -> dict:
+        """함께 돈 점검이 하나라도 실패했을 때 이 점검의 data 에 더할 자료."""
+        return {}
+
     @abstractmethod
     def collect(self, ssh, config: dict) -> dict:
         """Collect data from target via SSH. Returns raw data dict."""

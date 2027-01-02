@@ -208,6 +208,33 @@ class TestExecutePlan(unittest.TestCase):
             ("delta", "case_c"),
         ])
 
+    def test_repeat_runs_the_whole_list_again_under_numbered_names(self):
+        plan = self._plan({"regression": ["case_a"], "delta": ["case_b"]}, repeat=2)
+        names = ["case_a (1/2)", "case_b (1/2)", "case_a (2/2)", "case_b (2/2)"]
+        started, finished, loaded = [], [], []
+
+        def engine(ssh, profile):
+            loaded.append(profile["name"])
+            return self._engine_factory()(ssh, profile)
+
+        execs = execute_plan(
+            plan, self.tmpdir, ssh_factory=self._ssh_factory(), setup_factory=self._setup_factory(),
+            engine_factory=engine,
+            on_case_start=lambda idx, total, name, section: started.append((idx, total, name, section)),
+            progress=lambda idx, total, name, _done: finished.append((idx, total, name)))
+        self.assertEqual([e.case_name for e in execs], names)
+        self.assertEqual([e.section for e in execs], ["regression", "delta"] * 2)
+        self.assertEqual(loaded, ["case_a", "case_b"] * 2)
+        self.assertEqual([s[:3] for s in started], [(n, 4, name) for n, name in enumerate(names, 1)])
+        self.assertEqual(finished, [(n, 4, name) for n, name in enumerate(names, 1)])
+
+    def test_repeat_waits_between_runs_but_not_after_the_last(self):
+        plan = self._plan({"regression": ["case_a"]}, repeat=3, wait_between_cases=7)
+        with patch("plan.time.sleep") as sleep:
+            execute_plan(plan, self.tmpdir, ssh_factory=self._ssh_factory(),
+                         setup_factory=self._setup_factory(), engine_factory=self._engine_factory())
+        self.assertEqual([c.args for c in sleep.call_args_list], [(7,), (7,)])
+
     def test_on_case_start_fires_before_each_case_in_order(self):
         plan = self._plan({
             "regression": ["case_a", "case_b"],
@@ -400,6 +427,12 @@ class TestExecutePlan(unittest.TestCase):
                           monitor_until_pass=True, monitor_full_cases=["case_b"])
         self.assertEqual(self._until_pass_per_case(plan),
                          {"case_a": True, "case_b": False, "case_c": True})
+
+    def test_monitor_full_cases_apply_to_every_repeated_run(self):
+        plan = self._plan({"regression": ["case_a", "case_b"]}, repeat=2,
+                          monitor_until_pass=True, monitor_full_cases=["case_b"])
+        self.assertEqual(self._until_pass_per_case(plan),
+                         {"case_a (1/2)": True, "case_b (1/2)": False, "case_a (2/2)": True, "case_b (2/2)": False})
 
     def test_monitor_full_cases_default_keeps_plan_flag(self):
         self.assertEqual(DEFAULT_EXECUTION["monitor_full_cases"], [])

@@ -81,7 +81,8 @@ class Engine:
                  emitter=None, emit_context: dict | None = None) -> None:
         self.ssh = ssh
         self.profile = profile
-        self.checks = checks_for_scope("snapshot")
+        config = profile.get("checks") or {}
+        self.checks = [check for check in checks_for_scope("snapshot") if check.wanted(config)]
         # 실시간 이벤트 emit (선택). emitter 가 있으면 validate Fail 순간 단일 fail
         # 이벤트를 emit_context(run_id/plan/board/case_name 등)와 함께 내보낸다.
         # None 이면 기존 validate 경로 그대로 (back-compat).
@@ -134,6 +135,16 @@ class Engine:
                 "duration_ms": int((time.time() - _check_start) * 1000),
             })
 
+        if not _all_passed(results):
+            for check, result in zip(self.checks, results):
+                if not hasattr(check, "after_failure"):
+                    continue
+                try:
+                    extra = check.after_failure(self.ssh)
+                except (SshTimeoutError, SshConnectionError):
+                    continue
+                if extra:
+                    result["data"] = {**result["data"], **extra}
         return results
 
     def _detect_thermal_shutdown(self) -> bool:
