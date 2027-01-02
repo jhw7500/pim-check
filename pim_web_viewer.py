@@ -226,12 +226,17 @@ def _refusal_reason(out: str) -> str:
         try:
             err = json.loads(line)["error"]
             held = err["conflicting_board"]
-            until = datetime.fromisoformat(held["granted_until"].replace("Z", "+00:00"))
-            return (f"보드가 예약돼 있어 시작하지 않았습니다 — {held['purpose']} "
-                    f"({until.astimezone():%m-%d %H:%M}까지)")
+            # 쓰는 중이면 granted_until, 예정된 예약이면 from·to 가 온다.
+            when = (f"{_local_time(held['granted_until'])}까지" if "granted_until" in held
+                    else f"{_local_time(held['from'])}부터 {_local_time(held['to'])}까지")
+            return f"보드가 예약돼 있어 시작하지 않았습니다 — {held['purpose']} ({when})"
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     return "보드를 예약하지 못해 시작하지 않았습니다 — " + (lines[-1][:300] if lines else "출력 없음")
+
+
+def _local_time(utc: str) -> str:
+    return f"{datetime.fromisoformat(utc.replace('Z', '+00:00')).astimezone():%m-%d %H:%M}"
 
 
 def _start_multi_target(params: dict) -> tuple[int, dict]:
@@ -332,8 +337,7 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
             spawn_failure = e
         # 의도적으로 with 블록 종료 — cleanup 의 SIGTERM 대기(최대 3s)를 락 밖에서
         # 진행해 다른 /start 요청이 우리 cleanup 동안 막히지 않도록 한다.
-        # cleanup 대상 host 들의 control 파일은 곧 삭제되므로, 그 사이 같은 host
-        # 가 다시 /start 되면 active_pid 가 살아있는 동안만 409 → 정리 후 정상화.
+        # cleanup 대상 host 가 그 사이 다시 /start 되면 런이 살아있는 동안만 409.
 
     # 에러 cleanup 은 lock 밖에서 병렬 실행 — 라거드 자식 1개가 다른 자식의
     # 종료를 막지 않고, lock 도 점유하지 않는다. waitpid 는 쓰지 않는다 — 요청
@@ -341,13 +345,15 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
     if spawn_failure is not None:
         if started:
             with ThreadPoolExecutor(max_workers=len(started)) as cleanup_ex:
-                list(cleanup_ex.map(_terminate_pid, [s["pid"] for s in started]))
-        for s in started:
-            per_dir = run_stream.target_events_dir(base_events_dir, s["host"])
-            run_control.clear_control(per_dir)
+                list(cleanup_ex.map(
+                    lambda s: _end_run(run_stream.target_events_dir(base_events_dir, s["host"]),
+                                       s["pid"], run_control.reserved_board(s["host"])), started))
+        restoring = [s["host"] for s in started if run_control.reserved_board(s["host"])]
+        note = (f" — 먼저 시작한 {', '.join(restoring)} 시험은 중지하는 중이며, "
+                "설정을 되돌린 뒤 예약이 풀립니다") if restoring else ""
         if isinstance(spawn_failure, ReservationRefused):
-            return 409, {"ok": False, "error": str(spawn_failure)}
-        return 500, {"ok": False, "error": f"spawn 실패: {spawn_failure}",
+            return 409, {"ok": False, "error": f"{spawn_failure}{note}"}
+        return 500, {"ok": False, "error": f"spawn 실패: {spawn_failure}{note}",
                       "partial_started": started,
                       "cleanup_attempted": True}
 
@@ -371,8 +377,21 @@ def _terminate_pid(pid: int) -> None:
         _signal_pid(pid, signal.SIGKILL)
 
 
+def _end_run(events_dir: str, pid: int, board: str | None) -> None:
+    """런을 끝내고 control 을 지운다. 예약하고 시작한 런은 SIGTERM 만 보낸다.
+
+    강제로 죽이면 설정을 되돌리지 못한 채 예약이 풀려 다음 사람이 바뀐 보드를 쓰게 된다.
+    복원이 끝날 때까지는 실행 중으로 남고, control 은 그 뒤 active_pid 가 지운다.
+    """
+    if board:
+        _signal_pid(pid, signal.SIGTERM)
+    else:
+        _terminate_pid(pid)
+        run_control.clear_control(events_dir)
+
+
 def _stop_in_events_dir(events_dir: str) -> dict:
-    """주어진 events_dir scope 의 관리 런을 SIGTERM→3s→SIGKILL 패턴으로 종료.
+    """주어진 events_dir scope 의 관리 런을 종료. 종료 방식은 ``_end_run``.
 
     반환:
       - 종료 성공: ``{"stopped": True, "pid": <int>}``
@@ -381,20 +400,13 @@ def _stop_in_events_dir(events_dir: str) -> dict:
     legacy 단일 런(events_dir=root)과 per-host 런(events_dir=by-target/<slug>/)
     양쪽이 같은 종료 로직을 공유 — control 파일 위치만 다르고 흐름은 동일하므로
     한 helper. ``note`` 는 실패 케이스에서만 포함된다.
-
-    예약하고 시작한 런은 SIGTERM 만 보낸다 — 강제로 죽이면 설정을 되돌리지 못한 채 예약이 풀려
-    다음 사람이 바뀐 보드를 쓰게 된다. 복원이 끝날 때까지는 실행 중으로 남는다.
     """
     info = run_control.read_control(events_dir)
     pid = info.get("pid") if info else None
     if not isinstance(pid, int) or not run_control.pid_alive(pid):
         run_control.clear_control(events_dir)
         return {"stopped": False, "pid": None, "note": "관리 중인 런 없음"}
-    if info.get("board"):
-        _signal_pid(pid, signal.SIGTERM)  # 상태파일은 런이 끝난 뒤 active_pid 가 지운다
-    else:
-        _terminate_pid(pid)
-        run_control.clear_control(events_dir)
+    _end_run(events_dir, pid, info.get("board"))
     return {"stopped": True, "pid": pid}
 
 

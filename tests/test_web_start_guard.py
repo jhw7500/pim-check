@@ -39,6 +39,10 @@ with open(os.path.join(os.environ["FAKE_DIR"], "runs"), "a") as f:
 BUSY = json.dumps({"error": {"code": "BOARD_BUSY", "reason": "exclusive_holder", "conflicting_board": {
     "board_id": "pim", "holder_id": "hld-1", "mode": "exclusive", "purpose": "연휴 연속 녹화",
     "granted_until": "2027-01-03T05:24:44.749Z"}}}, ensure_ascii=False)
+# 지금은 비어 있지만 요청한 12시간 안에 다른 예약이 시작될 때의 출력이다.
+RESERVED = json.dumps({"error": {"code": "BOARD_RESERVED", "reason": "shortening_not_accepted", "conflicting_board": {
+    "board_id": "pim", "reservation_id": "rsv-1", "mode": "exclusive", "purpose": "야간 회귀",
+    "from": "2027-01-03T12:00:00.000Z", "to": "2027-01-03T21:30:00.000Z"}}}, ensure_ascii=False)
 
 
 @pytest.fixture
@@ -106,12 +110,16 @@ def test_board_run_starts_only_through_the_reservation(dash, sigchld, plan):
     assert run_control.read_control(str(tmp / "events"))["pid"] == body["pid"]
 
 
-def test_reserved_board_is_refused_with_who_and_until(dash, sigchld):
+@pytest.mark.parametrize("output, shown", [
+    (BUSY, "연휴 연속 녹화 (01-03 14:24까지)"),
+    (RESERVED, "야간 회귀 (01-03 21:00부터 01-04 06:30까지)"),
+], ids=["held", "reserved-window"])
+def test_reserved_board_is_refused_with_who_and_until(dash, sigchld, output, shown):
     tmp, runs = dash
-    (tmp / "refuse").write_text(BUSY + "\n", encoding="utf-8")
+    (tmp / "refuse").write_text(output + "\n", encoding="utf-8")
     code, body = _start()
     assert code == 409 and not body["ok"]
-    assert "연휴 연속 녹화" in body["error"] and "01-03 14:24까지" in body["error"]
+    assert body["error"] == f"보드가 예약돼 있어 시작하지 않았습니다 — {shown}"
     assert runs(0) == []
     assert run_control.read_control(str(tmp / "events")) is None
 
@@ -188,34 +196,61 @@ def test_multi_target_starts_nothing_when_the_board_is_reserved(dash):
     assert {r["argv"][3]: r["board"] for r in runs(2)} == {OTHER: None, BOARD: "pim"}
 
 
-@pytest.mark.parametrize("host, survives", [(BOARD, True), (OTHER, False)])
-@pytest.mark.parametrize("multi", [False, True], ids=["single", "multi"])
-def test_stop_lets_a_reserved_run_restore_the_board(dash, monkeypatch, host, survives, multi):
-    """복원이 3초를 넘어도 예약한 런은 죽이지 않는다. 예약하지 않은 런은 지금처럼 강제 종료한다."""
-    restoring = subprocess.Popen(
+@pytest.fixture
+def restoring():
+    """SIGTERM 을 받고도 3초 넘게 복원하는 런."""
+    proc = subprocess.Popen(
         [sys.executable, "-c", "import signal, time\nsignal.signal(signal.SIGTERM, lambda *_: print('term', flush=True))\n"
          "print('ready', flush=True)\nfor _ in range(300): time.sleep(0.1)"],
         stdout=subprocess.PIPE, text=True, start_new_session=True)
+    assert proc.stdout.readline() == "ready\n"
+    yield proc
+    proc.kill()
+    proc.wait()
 
+
+@pytest.mark.parametrize("host, survives", [(BOARD, True), (OTHER, False)])
+@pytest.mark.parametrize("multi", [False, True], ids=["single", "multi"])
+def test_stop_lets_a_reserved_run_restore_the_board(dash, monkeypatch, restoring, host, survives, multi):
+    """복원이 3초를 넘어도 예약한 런은 죽이지 않는다. 예약하지 않은 런은 지금처럼 강제 종료한다."""
     def spawn(events_dir, *_a):
         os.makedirs(events_dir, exist_ok=True)
         return restoring.pid
 
-    try:
-        assert restoring.stdout.readline() == "ready\n"
-        monkeypatch.setattr(v, "_spawn_one_target", spawn)
-        target = {"host": host, "user": "root", "password": "p"}
-        assert v.start_run({"plan": "smoke", **({"targets": [target]} if multi else target)})[0] == 200
-        code, body = v.stop_run({"host": host} if multi else None)
-        assert code == 200 and body["stopped"] and body["pid"] == restoring.pid
-        assert restoring.stdout.readline() == "term\n"
-        time.sleep(0.2)
-        assert (restoring.poll() is None) is survives
-        again = v.start_run({"plan": "smoke", **({"targets": [target]} if multi else target)})[0]
-        assert again == (409 if survives else 200)  # 복원 중에는 새로 시작하지 않는다
-    finally:
-        restoring.kill()
-        restoring.wait()
+    monkeypatch.setattr(v, "_spawn_one_target", spawn)
+    target = {"host": host, "user": "root", "password": "p"}
+    assert v.start_run({"plan": "smoke", **({"targets": [target]} if multi else target)})[0] == 200
+    code, body = v.stop_run({"host": host} if multi else None)
+    assert code == 200 and body["stopped"] and body["pid"] == restoring.pid
+    assert restoring.stdout.readline() == "term\n"
+    time.sleep(0.2)
+    assert (restoring.poll() is None) is survives
+    again = v.start_run({"plan": "smoke", **({"targets": [target]} if multi else target)})[0]
+    assert again == (409 if survives else 200)  # 복원 중에는 새로 시작하지 않는다
+
+
+@pytest.mark.parametrize("host, survives", [(BOARD, True), (OTHER, False)])
+@pytest.mark.parametrize("failure, status", [(v.ReservationRefused("예약 거절"), 409), (OSError("디스크 부족"), 500)],
+                         ids=["refused", "oserror"])
+def test_failed_multi_start_lets_a_reserved_run_restore_the_board(
+        dash, monkeypatch, restoring, host, survives, failure, status):
+    """뒤 대상이 시작하지 못해 앞 대상을 끝낼 때도 예약한 런은 죽이지 않고, 중지 중임을 알린다."""
+    def spawn(events_dir, clean, _until_pass):
+        if clean["host"] != host:
+            raise failure
+        os.makedirs(events_dir, exist_ok=True)
+        return restoring.pid
+
+    monkeypatch.setattr(v, "_spawn_one_target", spawn)
+    targets = [{"host": h, "user": "root", "password": "p"} for h in (host, "203.0.113.10")]
+    code, body = v.start_run({"plan": "smoke", "targets": targets})
+    assert code == status and str(failure) in body["error"]
+    assert restoring.stdout.readline() == "term\n"
+    time.sleep(0.2)
+    assert (restoring.poll() is None) is survives
+    assert (f"{host} 시험은 중지하는 중" in body["error"]) is survives
+    again = v.stop_run({"host": host})[1]["stopped"]
+    assert again is survives  # 복원 중인 런은 화면에 남아 있다
 
 
 def test_control_status_tells_the_page_what_to_ask(dash):
