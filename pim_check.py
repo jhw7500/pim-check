@@ -896,7 +896,7 @@ def _main_run(args) -> int:
         return 0 if all_ok else 1
 
     if args.dry_run:
-        from setup import SetupManager
+        from setup import EDGECONF_PATH, ORD_VCM_PATH, SetupManager
         cases = [args.case] if args.case else list_cases(include_generated=args.include_generated)
         if not cases:
             print("No cases to check.")
@@ -909,20 +909,26 @@ def _main_run(args) -> int:
         setup_mgr = SetupManager(ssh)
         for case_name in cases:
             profile = load_profile(PROFILES_DIR, case=case_name)
-            setup_config = profile.get("setup")
-            if not setup_config or not setup_config.get("edgeconf_changes"):
-                print(f"  {case_name}: no setup (snapshot only)")
+            setup_config = profile.get("setup") or {}
+            # 실제 실행(run_setup)처럼 두 설정 파일을 모두 본다
+            targets = [(path, setup_config[key]) for path, key in (
+                (EDGECONF_PATH, "edgeconf_changes"), (ORD_VCM_PATH, "ord_vcm_changes"))
+                if setup_config.get(key)]
+            if not targets:
+                print(f"  {case_name}: " + ("no config change, but injects a fault"
+                                            if setup_config.get("inject_command")
+                                            else "no setup (snapshot only)"))
                 continue
-            changes = setup_config["edgeconf_changes"]
-            if setup_mgr.check_current(changes):
+            if all(setup_mgr.check_current(changes, path) for path, changes in targets):
                 print(f"  {case_name}: config matches (no reboot needed)")
             else:
                 print(f"  {case_name}: config DIFFERS — would change:")
-                for k, v in changes.items():
-                    current = ssh.run(f"jq '{k}' /root/shared_v/edgeconf_pim.json")
-                    if _edgeconf_value_matches(current, v):
-                        continue
-                    print(f"    {k}: {current} → {json.dumps(v, ensure_ascii=False)}")
+                for path, changes in targets:
+                    for k, v in changes.items():
+                        current = ssh.run(f"jq '{k}' {path}")
+                        if _edgeconf_value_matches(current, v):
+                            continue
+                        print(f"    {k}: {current} → {json.dumps(v, ensure_ascii=False)}")
         return 0
 
     if args.all:

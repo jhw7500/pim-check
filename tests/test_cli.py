@@ -188,6 +188,30 @@ class TestEdgeconfValueMatches(unittest.TestCase):
         self.assertIn(".a: true → false", out.getvalue())
         self.assertNotIn(".b:", out.getvalue())
 
+    @patch("pim_check.load_profile")
+    @patch("pim_check.SshClient")
+    def test_dry_run_announces_everything_the_setup_would_do(self, mock_ssh_cls, mock_profile):
+        """edgeconf 가 이미 맞아도 ord_vcm_conf 를 바꾸거나 고장을 주입하면 그렇게 알린다."""
+        ssh = mock_ssh_cls.return_value
+        ssh.check_connectivity.return_value = True
+        ssh.run.side_effect = lambda cmd, **_kw: "true" if "ord_vcm_conf.json" in cmd else "false"
+        edge, same, differs = {".a": False}, {".ORD.x": True}, {".ORD.x": False}
+        for setup, expected in (
+            ({"edgeconf_changes": edge, "ord_vcm_changes": differs}, ".ORD.x: true → false"),
+            ({"ord_vcm_changes": differs}, ".ORD.x: true → false"),
+            ({"edgeconf_changes": edge, "ord_vcm_changes": same}, "config matches"),
+            ({"inject_command": "pkill x"}, "injects a fault"),
+            (None, "no setup (snapshot only)"),
+        ):
+            with self.subTest(setup=setup):
+                mock_profile.return_value = {"setup": setup}
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    ret = pim_check.main(["--dry-run", "--case", "x", "--host", "h"])
+                self.assertEqual(ret, 0)
+                self.assertIn(expected, out.getvalue())
+                self.assertNotIn(".a:", out.getvalue())
+
     def test_strings_numbers_and_missing(self):
         self.assertTrue(pim_check._edgeconf_value_matches('"mp4"', "mp4"))
         self.assertTrue(pim_check._edgeconf_value_matches("15", 15))
