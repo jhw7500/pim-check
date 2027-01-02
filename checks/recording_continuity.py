@@ -12,7 +12,8 @@ RecordingCheck 가 checks.recording.continuity 설정이 있을 때만 쓴다. �
 구간의 시작은 처음 읽을 때 정하고 그 접속이 끝날 때까지 뒤로 밀지 않는다. 다시 읽는 동안 구간을
 밀면 앞에서 본 빈 분이 구간을 벗어나 통과한다.
 
-보드 시계가 도중에 바뀌면(NTP 첫 동기화 등) 이름이 건너뛰어 빠진 것으로 보인다.
+파일 이름이 시각이라, 판정할 녹화가 시작된 뒤에 보드 시계가 1분 이상 바뀌거나 재부팅하면 판정할 수
+없어 실패로 끝낸다. 그 전(NTP 첫 동기화 등)이면 구간을 새로 잡는다.
 
 설정 (checks.recording.continuity, 기본 없음 = 끔):
   window_min: 30              # 판정할 구간(분)
@@ -37,10 +38,10 @@ MINUTE = timedelta(minutes=1)
 FOLDERS = (("/mnt/sd_cam/recycle", 2), ("/dev/shm/recordings", 1), ("/mnt/sd_cam", 1))
 _NAME = re.compile(r"_(\d{8}_\d{4})\d\d-(ch[0-3])\.(?:mp4|ts)$")
 _SHOWN = 5  # 사유 한 줄에 적을 파일·빈 구간 수
-# 접속마다 처음 정한 구간의 시작. 플랜은 케이스마다 새로 접속한다.
-_first_start: WeakKeyDictionary = WeakKeyDictionary()
-# 구간은 이만큼까지만 길어진다. 시계가 몇 년 앞으로 바뀌어도 읽는 양이 끝없이 늘지 않는다.
-_MAX_GROWTH = timedelta(hours=2)
+# 접속마다 마지막으로 읽은 (부팅 시각, 구간의 시작, 읽은 시각). 플랜은 케이스마다 새로 접속한다.
+_last_read: WeakKeyDictionary = WeakKeyDictionary()
+# 시각과 가동 시간을 따로 읽어 생기는 차이. 부팅 시각이 이보다 달라지면 시계가 바뀐 것이다.
+_CLOCK_JITTER = timedelta(seconds=5)
 
 
 def settings(config: dict) -> dict | None:
@@ -77,7 +78,7 @@ def probe_command(paths: list[str]) -> str:
 
 def _parse(output: str) -> dict:
     data: dict = {"now": None, "uptime_sec": None, "recording_min": None, "channels": None, "start": None,
-                  "files": {}}
+                  "moved_sec": None, "files": {}}
     for line in output.splitlines():
         key, _, value = line.partition("=")
         if key == "N" and re.fullmatch(r"\d{14}", value):
@@ -101,10 +102,13 @@ def _time(stamp: str) -> datetime:
     return datetime.strptime(stamp, "%Y%m%d%H%M%S")
 
 
+def _boot(data: dict) -> datetime:
+    return _time(data["now"]) - timedelta(seconds=data["uptime_sec"])
+
+
 def _steady(data: dict, cfg: dict) -> datetime:
     """부팅 뒤 녹화가 자리 잡은 것으로 보는 첫 분."""
-    boot = _time(data["now"]) - timedelta(seconds=data["uptime_sec"])
-    return (boot + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0) + MINUTE
+    return (_boot(data) + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0) + MINUTE
 
 
 def _window(data: dict, cfg: dict) -> tuple[datetime, datetime]:
@@ -136,15 +140,31 @@ def _judged(data: dict, channel: str, minutes: list[datetime]) -> list[tuple[dat
                   if any(_covers(s, m, data) for m in minutes))
 
 
+def _set_start(ssh, data: dict, cfg: dict) -> None:
+    """판정할 첫 분(start)을 정한다. 시계가 바뀌었거나 재부팅해 판정할 수 없으면 moved_sec 만 적는다."""
+    now, boot = _time(data["now"]), _boot(data)
+    start = max(_window(data, cfg)[0], _steady(data, cfg))  # 부팅 직후의 분은 뺀다
+    boot_before, before, read_at = _last_read.get(ssh, (boot, start, now))
+    moved = abs(boot - boot_before)
+    if moved > _CLOCK_JITTER and before > read_at:  # 판정할 녹화가 아직 시작되지 않았다
+        start = max(start, now.replace(second=0) + MINUTE)
+    elif moved >= MINUTE:
+        data["moved_sec"] = int(moved.total_seconds())
+        return
+    else:
+        start = before
+    _last_read[ssh] = boot, start, now
+    data["start"] = f"{start:%Y%m%d%H%M%S}"
+
+
 def collect(ssh, cfg: dict) -> dict:
     data = _parse(ssh.run(state_command()) or "")
     if data["now"] is None or data["uptime_sec"] is None or not data["channels"]:
         return data
-    first = _window(data, cfg)[0]
-    start = max(first, _steady(data, cfg))  # 부팅 직후의 분은 뺀다
-    start = _first_start[ssh] = max(min(start, _first_start.get(ssh, start)), first - _MAX_GROWTH)
-    data["start"] = f"{start:%Y%m%d%H%M%S}"
-    back_min = max(0, (_time(data["now"]) - start) // MINUTE)
+    _set_start(ssh, data, cfg)
+    if data["start"] is None:
+        return data
+    back_min = max(0, (_time(data["now"]) - _time(data["start"])) // MINUTE)
     for line in (ssh.run(files_command(back_min)) or "").splitlines():
         if line.startswith("F=") and (m := _NAME.search(line)):
             data["files"].setdefault(m.group(2), {})[m.group(1)] = line[2:]
@@ -185,6 +205,9 @@ def validate(data: dict, cfg: dict) -> tuple[bool, str]:
         return (False, "edgeconf unreadable: recording_time or ch0..ch3 enable")
     if not data["channels"]:
         return (False, "no enabled channel, nothing is recorded")
+
+    if data["start"] is None:
+        return (False, f"board clock changed or board rebooted during the recording (moved {data['moved_sec']}s)")
 
     minutes, waiting = _minutes(data, cfg)
     steady = _steady(data, cfg)

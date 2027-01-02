@@ -35,24 +35,29 @@ class Board:
         self.folder, self.commands = folder, []
         self.missing, self.duration = set(), {}  # {(채널, "HH:MM")}, {(채널, "HH:MM"): 길이 또는 None}
 
+    def clock(self, moment):
+        """그 순간 보드 시계가 가리킨 시각."""
+        return moment
+
     def files(self):
         """끝난 지 1분이 지난 파일의 (경로, 채널, 시작 시각). 부팅한 분의 것부터다."""
         length = timedelta(minutes=self.recording_min)
         start = self.boot.replace(second=0)
         while start + length + timedelta(minutes=1) <= self.now:
+            name = self.clock(start)
             for ch in range(4):
-                if self.enabled[ch] and (ch, f"{start:%H:%M}") not in self.missing:
-                    yield f"{self.folder}/VD3001_{start:%Y%m%d_%H%M}00-ch{ch}.mp4", ch, f"{start:%H:%M}"
+                if self.enabled[ch] and (ch, f"{name:%H:%M}") not in self.missing:
+                    yield f"{self.folder}/VD3001_{name:%Y%m%d_%H%M}00-ch{ch}.mp4", ch, f"{name:%H:%M}"
             start += length
 
     def run(self, command, *_args, **_kwargs):
         self.commands.append(command)
         if command == rc.state_command():
-            return (f"N={self.now:%Y%m%d%H%M%S}\nU={int((self.now - self.boot).total_seconds())}\n"
+            return (f"N={self.clock(self.now):%Y%m%d%H%M%S}\nU={int((self.now - self.boot).total_seconds())}\n"
                     f"E={json.dumps([self.recording_min, *self.enabled])}\n")
         if command.startswith("find "):
             # 수정 시각은 녹화가 끝난 시각이다
-            since = self.now - timedelta(minutes=int(re.search(r"-mmin -(\d+) ", command)[1]) + self.recording_min)
+            since = self.clock(self.now) - timedelta(minutes=int(re.search(r"-mmin -(\d+) ", command)[1]) + self.recording_min)
             return "".join(f"F={path}\n" for path, _ch, _at in self.files()
                            if datetime.strptime(path[-23:-8], "%Y%m%d_%H%M%S") > since)
         if command.startswith("for f in "):
@@ -66,6 +71,17 @@ class Board:
 
     def close(self):
         pass
+
+
+class ClockSet(Board):
+    """가동 after 뒤에 시계를 ahead 만큼 앞으로 맞추는 보드. 그 전에 시작한 파일은 옛 시각의 이름이다."""
+
+    def __init__(self, after, ahead, **kwargs):
+        super().__init__(**kwargs)
+        self.set_at, self.ahead = self.boot + after, ahead
+
+    def clock(self, moment):
+        return moment if moment >= self.set_at else moment - self.ahead
 
 
 def judge(board, config=CONFIG):
@@ -376,13 +392,53 @@ def test_gap_that_was_only_misread_passes(run_plan):
     assert result["reason"].startswith("OK (14:07~14:37, ch0 31 files, ")
 
 
-def test_clock_set_years_ahead_does_not_grow_the_window_forever():
-    """시계를 맞추기 전에 처음 읽었다. 그 전의 파일은 옛 이름이라 빠진 것으로 나온다."""
-    board = Board(now=datetime(2024, 1, 1, 0, 40, 20), channels=(0,))
-    assert judge(board)[0]
-    board.now, board.boot, board.files = NOW, NOW - timedelta(minutes=600), lambda: []
-    passed, reason = judge(board)
-    assert (passed, reason) == (False, "ch0 no recording for 150 min: 12:07~14:36")
+AHEAD = [timedelta(seconds=20), timedelta(minutes=5, seconds=40), timedelta(hours=1), timedelta(days=1096),
+         -timedelta(minutes=5, seconds=40), -timedelta(hours=1)]
+
+
+@pytest.mark.parametrize("second", [0, 20, 59])
+@pytest.mark.parametrize("after_sec", [90, 130, 175, 205])
+@pytest.mark.parametrize("ahead", AHEAD)
+def test_clock_set_before_the_recording_does_not_fail_a_good_board(ahead, after_sec, second, run_plan):
+    """가동 1분에 처음 읽고, 판정할 녹화가 시작되기 전에 시계가 맞춰진다."""
+    now = NOW.replace(second=second)
+    result, minutes = run_plan(ClockSet(timedelta(seconds=after_sec), ahead, now=now, uptime_min=1))
+    assert result["passed"], result["reason"]
+    assert minutes - run_plan(Board(now=now, uptime_min=1))[1] in (0, 1)
+
+
+MOVED = "board clock changed or board rebooted during the recording"
+
+
+@pytest.mark.parametrize("ahead", AHEAD[1:])
+def test_clock_set_during_the_recording_fails_by_name(ahead, run_plan):
+    result, minutes = run_plan(ClockSet(timedelta(minutes=10), ahead, uptime_min=1))
+    assert not result["passed"] and minutes <= 12
+    assert result["reason"] == f"{MOVED} (moved {abs(int(ahead.total_seconds()))}s)"
+
+
+@pytest.mark.parametrize("ahead", [*AHEAD, timedelta(seconds=50), timedelta(seconds=90), timedelta(minutes=3)])
+def test_clock_change_does_not_hide_a_gap(ahead, run_plan):
+    """첫 구간의 맨 앞 분이 비었고, 두 번째로 읽기 전에 시계가 바뀐다."""
+    board = ClockSet(timedelta(minutes=600, seconds=30), ahead, now=NOW + ahead)
+    board.missing.add((2, "14:07"))
+    result, _minutes = run_plan(board)
+    assert not result["passed"]
+    small = abs(ahead) < timedelta(minutes=1)
+    assert result["reason"].startswith("ch2 no recording for 1 min: 14:07" if small else MOVED)
+
+
+@pytest.mark.parametrize("uptime_min, waits", [(600, False), (10, False), (1, True)])
+def test_reboot_during_the_recording_fails(uptime_min, waits):
+    """판정할 녹화가 시작되기 전의 재부팅이면 새로 기다린다."""
+    board = Board(uptime_min=uptime_min)
+    judge(board)
+    board.now += timedelta(minutes=2)
+    board.boot = board.now - timedelta(seconds=30)
+    for _again in range(2):
+        passed, reason = judge(board)
+        assert not passed and is_stabilization_reason(reason) is waits
+        assert reason.startswith(MOVED) is not waits
 
 
 def test_every_connection_chooses_its_own_window():
