@@ -516,6 +516,8 @@ class SetupManager:
         # A submitted camera13 request with unverified outcome must not be
         # followed by automatic teardown/reboot from the same manager.
         self._recovery_outcome_uncertain: bool = False
+        # 이번 재부팅에서 접속 단절을 봤는지. 중지로 끊긴 기다림을 이을 때도 쓴다.
+        self._went_down: bool = False
         # run_setup 예외 전에 설정 적용/주입을 시도했는지 기록한다.
         self._setup_mutation_attempted: bool = False
         # healthy 최초 관측 시각(monotonic) — CAM_READY_SETTLE_SEC 경과 판정용.
@@ -868,7 +870,6 @@ class SetupManager:
         if prev_boot_id is None:
             print("  pre-reboot boot_id unavailable — requiring a connectivity loss "
                   "before accepting the target as rebooted")
-        went_down = False
         recovery_attempted = False
         while True:
             start = time.monotonic()
@@ -880,7 +881,7 @@ class SetupManager:
                     if prev_boot_id is not None:
                         new_boot = cur is not None and cur != prev_boot_id
                     else:
-                        new_boot = went_down
+                        new_boot = self._went_down
                     if new_boot:
                         how = ("new boot" if prev_boot_id is not None else
                                "new boot assumed: connectivity was lost, boot_id unverified")
@@ -896,7 +897,7 @@ class SetupManager:
                     else:
                         print(f"  old boot still up after {elapsed}s (reboot pending)")
                 else:
-                    went_down = True
+                    self._went_down = True
                     print(f"  waiting... ({elapsed}/{self.reboot_timeout}s)")
                 time.sleep(self.poll_interval)
                 elapsed = int(time.monotonic() - start)
@@ -914,7 +915,7 @@ class SetupManager:
                 self._recover_board_network()
             else:
                 print("  unknown failure mode — skipping recovery")
-            # 루프 상단에서 경과 시간을 다시 잰다 (went_down 관측은 유지)
+            # 루프 상단에서 경과 시간을 다시 잰다 (_went_down 관측은 유지)
             print("  Recovery attempted, re-polling...")
 
         raise TimeoutError(
@@ -1233,6 +1234,7 @@ class SetupManager:
         reboot 직전의 boot_id 를 읽어 wait_for_boot 에 넘긴다 — 셧다운이 늦어 이전
         부팅이 계속 응답해도 복귀로 오판하지 않는다."""
         prev_boot_id = self._read_boot_id()
+        self._went_down = False
         print(f"Sending reboot... (boot_id {prev_boot_id or 'unavailable'})")
         try:
             try:

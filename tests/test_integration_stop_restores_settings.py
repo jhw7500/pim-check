@@ -23,10 +23,12 @@ ORIGINAL, CASE = 30, 15
 class Board:
     """재부팅에 90초 걸리는 보드. 부팅할 때 config_guard 처럼 현재 설정을 .bak 으로 복사한다."""
 
+    boot_id_readable = True
+
     def __init__(self, stop_when, max_stops):
         self.now, self.down_until, self.boot, self.reboots = 0.0, -1.0, 1, 0
         self.files = {EDGE: json.dumps({"fps": ORIGINAL})}
-        self.stop_when, self.max_stops, self.stops = stop_when, max_stops, 0
+        self.stop_when, self.max_stops, self.stops, self.answers = stop_when, max_stops, 0, 0
 
     @property
     def fps(self):
@@ -57,6 +59,10 @@ class Board:
             self.sleep(3)
             self.maybe_stop("보드가 꺼진 동안" if self.reboots == 1 else "복원 재부팅 중")
             return False
+        if self.reboots == 1 and self.boot == 2:
+            self.answers += 1
+            if self.answers == 2:  # 첫 응답은 복귀 확인, 둘째부터 안정화다
+                self.maybe_stop("보드가 돌아온 직후")
         return True
 
     def run(self, cmd, retries=0, retry_wait=None, connect_timeout=None):
@@ -73,7 +79,7 @@ class Board:
             self.reboots += 1
             self.down_until = self.now + 90
         elif "boot_id" in cmd:
-            return f"{self.boot:08d}-0000-0000-0000-000000000000"
+            return f"{self.boot:08d}-0000-0000-0000-000000000000" if self.boot_id_readable else ""
         elif cmd.startswith("printf '%s' '"):
             self.files[EDGE] = base64.b64decode(cmd.split("'")[3]).decode()
             self.maybe_stop("원본을 쓴 직후")
@@ -90,6 +96,11 @@ class Board:
         elif cmd.startswith("jq"):
             return json.dumps([str(self.fps)]) if "tojson" in cmd else str(self.fps)
         return ""
+
+
+def use_board_clock(monkeypatch, board):
+    monkeypatch.setattr(setup, "time", types.SimpleNamespace(
+        sleep=board.sleep, monotonic=lambda: board.now, time=lambda: board.now))
 
 
 @pytest.fixture
@@ -110,8 +121,7 @@ def run(monkeypatch):
         def load(*_a, **_k):
             return json.loads(json.dumps(profile))
 
-        monkeypatch.setattr(setup, "time", types.SimpleNamespace(
-            sleep=board.sleep, monotonic=lambda: board.now, time=lambda: board.now))
+        use_board_clock(monkeypatch, board)
         monkeypatch.setattr("verify_retry.run_verify_with_retry", verify)
         monkeypatch.setattr(pim_check, "run_verify_with_retry", verify)
         monkeypatch.setattr(pim_check, "load_profile", load)
@@ -155,6 +165,45 @@ def test_pressing_stop_again_does_not_cut_the_wait_for_the_reboot(run, path):
     board, got = run(path, "보드가 꺼진 동안", max_stops=3)
     assert board.stops == 3 and got == "중지"
     assert board.fps == ORIGINAL
+
+
+@pytest.mark.parametrize("path", ["case", "plan"])
+@pytest.mark.parametrize("readable", [True, False])
+def test_stop_after_the_board_is_back_does_not_wait_for_another_reboot(run, monkeypatch, path, readable):
+    """boot_id 를 못 읽으면 접속 단절을 봐야 새 부팅으로 친다. 이미 본 단절을 버리면 20분을 더 기다린다."""
+    monkeypatch.setattr(Board, "boot_id_readable", readable)
+    monkeypatch.setattr(setup.SetupManager, "_diagnose_network", lambda _self: "unknown")
+    board, got = run(path, "보드가 돌아온 직후")
+    assert board.stops == 1 and got == "중지"
+    assert board.fps == ORIGINAL and board.reboots == 2
+    assert board.now < 400  # 90초 재부팅 두 번과 안정화
+
+
+def test_stop_at_the_reboot_command_waits_for_that_reboot(monkeypatch):
+    """앞선 재부팅에서 본 접속 단절을 이번 재부팅의 것으로 치지 않는다."""
+    class SlowToShutDown(Board):
+        boot_id_readable = False
+        down_from = 0.0
+
+        def check_connectivity(self, *a, **k):
+            return self.now < self.down_from or super().check_connectivity(*a, **k)
+
+        def _do(self, cmd):
+            out = super()._do(cmd)
+            if cmd == "reboot":
+                self.down_from, self.down_until = self.now + 30, self.now + 120
+                if self.reboots == 2:
+                    raise KeyboardInterrupt
+            return out
+
+    board = SlowToShutDown(None, 0)
+    use_board_clock(monkeypatch, board)
+    manager = setup.SetupManager(board)
+    manager.reboot_and_wait(0)
+    assert board.boot == 2
+    with pytest.raises(KeyboardInterrupt):
+        manager.reboot_and_wait(0)
+    assert board.boot == 3
 
 
 def test_stop_during_the_final_restore_of_a_plan_keeps_its_results(run):
