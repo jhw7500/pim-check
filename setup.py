@@ -1228,19 +1228,24 @@ class SetupManager:
             print(f"  readiness not confirmed within {stabilize_sec}s — "
                   f"proceeding (monitor will validate)")
 
-    def reboot_and_wait(self, stabilize_sec: int = 30) -> None:
+    def reboot_and_wait(self, stabilize_sec: int = 30, command: str = "reboot") -> None:
         """타겟을 재부팅하고 **새 부팅**으로 복귀하기를 기다린다.
 
         reboot 직전의 boot_id 를 읽어 wait_for_boot 에 넘긴다 — 셧다운이 늦어 이전
-        부팅이 계속 응답해도 복귀로 오판하지 않는다."""
+        부팅이 계속 응답해도 복귀로 오판하지 않는다.
+
+        command 가 NOT_REBOOTED 로 시작하는 답을 내면 재부팅하지 않은 것이라 기다리지 않고
+        RuntimeError 를 낸다."""
         prev_boot_id = self._read_boot_id()
         self._went_down = False
         print(f"Sending reboot... (boot_id {prev_boot_id or 'unavailable'})")
         try:
             try:
-                self.ssh.run("reboot")
+                answer = self.ssh.run(command)
             except Exception:
-                pass  # reboot 시 SSH 연결 끊김은 정상
+                answer = None  # reboot 시 SSH 연결 끊김은 정상
+            if isinstance(answer, str) and answer.startswith("NOT_REBOOTED"):
+                raise RuntimeError(answer)
             time.sleep(10)  # 셧다운 대기
             self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
         except KeyboardInterrupt:
@@ -1423,6 +1428,9 @@ class SetupManager:
           - ord_vcm_changes:  /root/shared_v/ord_vcm_conf.json 변경
           - inject_command:   reboot/stabilize 후 fault inject용 셸 명령 (str/list).
                               edgeconf/ord 변경 없이 inject만 있어도 동작.
+          - reboot_command:   설정을 바꾸지 않고 이 셸 명령으로 재부팅한 뒤 새 부팅을 기다린다.
+                              재부팅하지 않았으면 NOT_REBOOTED 로 시작하는 답을 낸다.
+                              설정 변경과 함께 쓸 수 없다.
 
         Args:
             ready_processes: 리부트 후 안정화 2차에서 생존을 확인할 코어 프로세스 목록
@@ -1458,18 +1466,25 @@ class SetupManager:
         edge_changes = setup_config.get("edgeconf_changes", {})
         ord_changes = setup_config.get("ord_vcm_changes", {})
         inject = setup_config.get("inject_command")
+        reboot_command = setup_config.get("reboot_command")
+        if reboot_command and (edge_changes or ord_changes):
+            raise ValueError("setup.reboot_command cannot be combined with config changes")
         # 이제 모든 케이스가 원본 저장을 요구한다. 이 옵션은 plan 이 그 요구를 적어 두는 표시다.
         if type(setup_config.get("require_snapshot", False)) is not bool:
             raise ValueError("setup.require_snapshot must be a boolean")
 
         if not edge_changes and not ord_changes:
+            if reboot_command:
+                self._local0_log("setup REBOOT — same config")
+                self._setup_mutation_attempted = True
+                self.reboot_and_wait(setup_config.get("stabilize_sec", 30), reboot_command)
             # inject-only 모드: edgeconf 변경 없이 fault만 주입
             if inject:
                 self._local0_log("setup INJECT-ONLY mode")
                 self._setup_mutation_attempted = True
                 self._exec_commands(inject, "INJECT")
                 return True  # teardown에서 recovery 필요
-            return False
+            return bool(reboot_command)
 
         edge_match = (not edge_changes) or self.check_current(edge_changes, EDGECONF_PATH)
         ord_match = (not ord_changes) or self.check_current(ord_changes, ORD_VCM_PATH)

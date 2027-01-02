@@ -943,7 +943,9 @@ def _main_run(args) -> int:
                 (EDGECONF_PATH, "edgeconf_changes"), (ORD_VCM_PATH, "ord_vcm_changes"))
                 if setup_config.get(key)]
             if not targets:
-                print(f"  {case_name}: " + ("no config change, but injects a fault"
+                print(f"  {case_name}: " + ("no config change, but reboots"
+                                            if setup_config.get("reboot_command")
+                                            else "no config change, but injects a fault"
                                             if setup_config.get("inject_command")
                                             else "no setup (snapshot only)"))
                 continue

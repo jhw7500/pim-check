@@ -201,6 +201,7 @@ class TestEdgeconfValueMatches(unittest.TestCase):
             ({"ord_vcm_changes": differs}, ".ORD.x: true → false"),
             ({"edgeconf_changes": edge, "ord_vcm_changes": same}, "config matches"),
             ({"inject_command": "pkill x"}, "injects a fault"),
+            ({"reboot_command": "reboot"}, "no config change, but reboots"),
             (None, "no setup (snapshot only)"),
         ):
             with self.subTest(setup=setup):

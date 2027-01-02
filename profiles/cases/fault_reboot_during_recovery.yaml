@@ -1,0 +1,102 @@
+# 카메라 복구가 끝나기 전에 재부팅한 뒤, 카메라와 녹화가 돌아오는지 본다.
+#
+# gstApp 재시작을 요청하고, 재시작은 됐지만 요청이 아직 끝나지 않은 때에 재부팅한다. 그러면 재시작은
+# 성공, 요청은 중단된 실패로 기록이 남는다. pim-package-jhw#193 의 보드는 이 기록을 읽지 못해 다음에
+# gstApp 이 죽었을 때 되살리지 못했다.
+#
+# 그 보드도 재부팅 직후에는 정상이라 이 케이스만으로는 통과한다. fault_injection plan 이 바로 뒤에
+# fault_gstapp_recording 으로 gstApp 을 죽여 본다. 둘의 순서를 바꾸지 않는다.
+#
+# 재시작이 끝나면 확인 단계는 gstApp 이 떠 있는 동안 1초 안에 지나간다. 그래서 새 gstApp 을 다시 죽여
+# 확인 단계가 기다리게 하고(제한 5초) 그 안에 재부팅한다. 시간은 제품 소스로 정했고 보드에서 재지 않았다.
+#
+# 보드의 설정은 바꾸지 않는다. 복구 횟수(/var/lib/pim-camera/recovery)는 하나 늘어난 채 남는다.
+name: "Fault: Reboot During Camera Recovery (injected)"
+description: "카메라 복구 도중 재부팅한 뒤 5분 안에 카메라와 채널별 녹화가 돌아오는지 검증"
+tags: [fault, injection, recording]
+
+monitor:
+  duration_sec: 0
+
+setup:
+  # 재시도로 다시 통과해도 한 번 돌아오지 못했던 일은 없어지지 않는다.
+  single_injection: true
+  camera_init_required: true
+  stabilize_sec: 180
+  # NOT_REBOOTED 로 시작하는 답은 재부팅하지 않았다는 뜻이다.
+  # 기록은 재부팅해도 지워지지 않는 /root/shared_v 에 둔다.
+  reboot_command: |
+    A=/root/shared_v/pim_recovery_reboot; rm -f "$A"
+    stop() { echo "NOT_REBOOTED $*"; exit 0; }
+    set -- $(jq -r '.VHL_CAM | [.i2c2.ch0, .i2c2.ch1, .i2c1.ch2, .i2c1.ch3]
+      | to_entries[] | select(.value.enable == true) | .key' /root/shared_v/edgeconf_pim.json 2>/dev/null)
+    [ $# -gt 0 ] || stop "no enabled channel"
+    G=$(pgrep -x gstApp | head -1); [ -n "$G" ] || stop "gstApp not found"
+    F=$(ls -l "/proc/$G/fd" 2>/dev/null)
+    for c in "$@"; do
+      case "$F" in *"-ch$c.mp4.part"*|*"-ch$c.ts.part"*) ;; *) stop "ch$c was not being recorded" ;; esac
+    done
+    ID=$(/opt/pim/bin/cam-recoveryctl request gstapp_restart --source pim-check --reason reboot_during_recovery 2>/dev/null) ||
+      stop "recovery request refused, exit $?"
+    S=; i=0
+    until [ "$S" = SUCCEEDED ]; do
+      [ "$i" -lt 600 ] || stop "gstApp restart did not succeed (${S:-no record})"
+      sleep 0.05; i=$((i + 1))
+      S=$(jq -r --arg i "$ID" '.actions.gstapp_restart | select(.last_request_id == $i) | .last_status' \
+        /var/lib/pim-camera/recovery/state.json 2>/dev/null)
+    done
+    pkill -9 -x gstApp
+    S=$(jq -r --arg i "$ID" 'select(.id == $i) | .status' /run/pim-camera/recovery/active.json 2>/dev/null)
+    case "$S" in RUNNING|VERIFYING) ;; *) stop "recovery ended before the reboot (${S:-not active})" ;; esac
+    echo "$ID $(cat /proc/sys/kernel/random/boot_id)" > "$A" && sync "$A" || stop "cannot write $A"
+    systemctl reboot
+
+checks:
+  custom_commands:
+    - name: "복구가 끝나기 전에 재부팅됐다"
+      command: |
+        A=/root/shared_v/pim_recovery_reboot; D=/var/lib/pim-camera/recovery
+        [ -r "$A" ] || { echo "FAIL no reboot record"; exit 0; }
+        read -r ID B < "$A"
+        [ "$(cat /proc/sys/kernel/random/boot_id)" != "$B" ] || { echo "FAIL the board did not reboot"; exit 0; }
+        R=$(jq -r '.request | "request \(.status) interrupted=\(.interrupted // false)"' "$D/history/$ID.json" 2>/dev/null)
+        S=$(jq -r --arg i "$ID" '.actions.gstapp_restart | if .last_request_id == $i then .last_status
+          else "replaced by another restart" end' "$D/state.json" 2>/dev/null)
+        case "$S/$R" in
+          "SUCCEEDED/request FAILED interrupted=true") echo "OK restart $S, $R" ;;
+          *) echo "FAIL restart ${S:-no record}, ${R:-no request record}" ;;
+        esac
+      expected_regex: "^OK "
+      on_fail: "복구 도중 재부팅을 만들지 못해 아래 점검의 근거가 없음"
+
+    - name: "부팅 5분 안에 카메라 정상, 채널마다 녹화 중"
+      command: |
+        CH=$(jq -r '.VHL_CAM | [.i2c2.ch0, .i2c2.ch1, .i2c1.ch2, .i2c1.ch3]
+          | to_entries[] | select(.value.enable == true) | .key' /root/shared_v/edgeconf_pim.json 2>/dev/null)
+        [ -n "$CH" ] || { echo "FAIL no enabled channel"; exit 0; }
+        while :; do
+          S=$(cat /tmp/cam_state/state 2>/dev/null)
+          G=$(pgrep -x gstApp | head -1)
+          F=$(for f in $(find -L "/proc/$G/fd" -maxdepth 1 -type f -size +64k 2>/dev/null); do readlink "$f"; done)
+          BAD=""
+          for c in $CH; do
+            case "$F" in *"-ch$c.mp4.part"*|*"-ch$c.ts.part"*) ;; *) BAD="$BAD ch$c not recording;" ;; esac
+          done
+          [ "$S" = healthy ] || BAD=" cam_state=${S:-none};$BAD"
+          V=$(cut -d. -f1 /proc/uptime)
+          [ "$V" -le 300 ] || { echo "FAIL ${V}s after boot:${BAD:- recording, but not seen within 300s}"; exit 0; }
+          [ -n "$BAD" ] || { echo "OK ${V}s after boot"; exit 0; }
+          sleep 5
+        done
+      expected_regex: "^OK "
+      on_fail: "복구 도중 재부팅한 뒤 카메라나 녹화가 5분 안에 돌아오지 않음"
+
+teardown:
+  # 재부팅 전에 멈췄으면 죽인 gstApp 을 제품이 되살리는 중일 수 있다. 그동안 요청은 거절된다.
+  recovery_command: |
+    i=0
+    while ! pgrep -x gstApp >/dev/null && [ "$i" -lt 12 ]; do
+      /opt/pim/bin/cam-recoveryctl request gstapp_restart --source pim-check --reason reboot_during_recovery-cleanup --wait 120
+      sleep 5; i=$((i + 1))
+    done
+  recovery_verify_command: "pgrep -x gstApp >/dev/null && rm -f /root/shared_v/pim_recovery_reboot && echo OK || echo FAIL"

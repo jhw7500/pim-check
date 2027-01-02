@@ -4,6 +4,8 @@
 #   - 종료한 분의 다음 1~3번째 분에 시작한 녹화 파일이 켜진 채널마다 생기고 열리는가
 #   - 종료할 때 쓰던 파일이 최종 폴더에 있다면 열리는가
 #   - 그동안 보드가 재부팅하지 않았는가
+#   - gstApp 을 되살리는 제품의 감시가 복구 기록을 읽지 못해 멈추지 않았는가. 파일을 보는 다른 감시가
+#     47초 뒤에 gstApp 을 다시 띄워, 앞의 점검만으로는 통과한다 (pim-package-jhw#193 의 재현 기록)
 #
 # 파일 이름은 시작한 분이다. 종료한 분과 이름이 같은 파일은 재시작한 gstApp 이 덮어쓴 것일 수도,
 # 죽은 gstApp 이 쓰던 것일 수도 있어 새 녹화로 세지 않는다. 15초에 종료하므로 셋째 분의 끝까지는
@@ -91,6 +93,19 @@ checks:
         done
       expected_regex: "^OK "
       on_fail: "강제 종료 뒤 녹화가 다시 되지 않았거나 판정할 수 없음"
+
+    # 앞의 점검이 녹화를 기다린 다음에 본다. 로그는 매주 날짜를 붙인 파일로 넘어가므로 그것도 읽는다.
+    - name: "gstApp 을 되살리는 감시가 멈추지 않았다"
+      command: |
+        read -r S T _ < /tmp/pim_fault_recording 2>/dev/null
+        [ "$S" = KILLED ] || { echo "FAIL gstApp was not killed"; exit 0; }
+        cat /var/log/cantops/local0.log-*[0-9] /var/log/cantops/local0.log 2>/dev/null | awk -v s="$(date -d "@$T" '+%Y-%m-%d %H:%M:%S')" '
+          substr($0, 1, 19) >= s { n++; if (/liveness tick failed rc=70/) bad++ }
+          END { if (!n) print "FAIL no log since the kill"
+                else if (bad) print "FAIL liveness tick failed rc=70, " bad " times"
+                else print "OK " n " lines" }'
+      expected_regex: "^OK "
+      on_fail: "죽은 gstApp 을 제품의 감시가 되살리지 못했거나 판정할 로그가 없음"
 
 teardown:
   recovery_command: "pgrep -x gstApp >/dev/null || { /opt/pim/bin/cam-recoveryctl request gstapp_restart --source pim-check --reason fault_gstapp_recording-cleanup --wait 120 && pgrep -x gstApp >/dev/null; }"

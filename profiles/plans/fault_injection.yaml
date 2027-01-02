@@ -7,7 +7,7 @@
 # 실행: python pim_check.py --plan fault_injection --host 192.168.214.100
 #
 # 신규 케이스 추가 기준:
-#   - case yaml에 setup.inject_command + teardown.recovery_command 모두 정의되어 있어야 함
+#   - case yaml에 setup.inject_command(재부팅이면 reboot_command) + teardown.recovery_command 모두 정의되어 있어야 함
 #   - 회복 실패해도 다음 case에 영향 없는 self-contained inject (rm/dd 같은 영구 파괴 금지)
 #
 # 주의: stop_on_fail=false 라서 검사에 실패해도 다음 case 로 넘어간다.
@@ -20,7 +20,9 @@ version: 1
 cases:
   regression:
     # 현재 inject_command/recovery_command 적용된 케이스 (수기 명시 — glob 사용 안 함)
-    - fault_gstapp_recording  # 녹화 도중 pkill -9 gstApp → 녹화 재개 검증 (정상 상태에서 시작하도록 맨 앞)
+    # 앞의 둘은 이 순서여야 한다. 재부팅이 남긴 복구 기록을 다음 케이스가 gstApp 을 죽여 확인한다.
+    - fault_reboot_during_recovery  # 카메라 복구 도중 재부팅 → 카메라와 녹화 복귀 검증
+    - fault_gstapp_recording  # 녹화 도중 pkill -9 gstApp → 녹화 재개 검증
     - fault_gstapp_crash    # pkill -9 gstApp → respawn 검증
     - fault_sd_unmounted    # umount /mnt/sd_cam → remount 검증
 

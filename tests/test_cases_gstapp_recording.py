@@ -24,10 +24,11 @@ ROOT = Path(__file__).resolve().parents[1] / "profiles"
 CASE = "fault_gstapp_recording"
 PROFILE = load_profile(str(ROOT), case=CASE)
 INJECT = PROFILE["setup"]["inject_command"]
-[SPEC] = PROFILE["checks"]["custom_commands"]
+SPEC, WATCH = PROFILE["checks"]["custom_commands"]
 KILL = datetime(2027, 1, 2, 14, 5, 15)
 UPTIME = 5000  # 종료할 때의 가동 시간
 MINUTE = timedelta(minutes=1)
+LOG = "var/log/cantops/local0.log"
 
 # 시계·프로세스·ffprobe 를 흉내 낸다. due/<가동 시간>/ 의 파일은 그때가 되면 보드에 나타난다.
 PRELUDE = r"""
@@ -92,17 +93,24 @@ class Board:
                  at=int((done - self.kill).total_seconds()) + 5)
 
     def shell(self, command, at=60, shell="/bin/sh"):
-        command = re.sub(r"(?<![\w.])/(?=(?:tmp/pim_|mnt/|dev/shm/|proc/|root/|opt/))", f"{self.root}/", command)
+        command = re.sub(r"(?<![\w.])/(?=(?:tmp/pim_|mnt/|dev/shm/|proc/|root/|opt/|var/log/))", f"{self.root}/", command)
         now = int((self.kill + timedelta(seconds=at)).timestamp())
         script = PRELUDE % (self.root, now, UPTIME + at) + command
         done = subprocess.run([shell, "-c", script + "\ntrue"], capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
-    def judge(self, **kwargs):
+    def judge(self, spec=SPEC, **kwargs):
         """(합격 여부, 출력)."""
-        output = self.shell(SPEC["command"], **kwargs)
-        return bool(re.search(SPEC["expected_regex"], output)), output
+        output = self.shell(spec["command"], **kwargs)
+        return bool(re.search(spec["expected_regex"], output)), output
+
+    def log(self, *lines, name=LOG):
+        """제품 로그. (종료하고 지난 초, 내용) 마다 한 줄이다."""
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{self.kill + timedelta(seconds=sec):%Y-%m-%d %H:%M:%S}.370 root[err] {text}\n"
+                                for sec, text in lines))
 
     def waited(self):
         """종료하고 나서 판정이 끝날 때까지 걸린 시간(초)."""
@@ -215,6 +223,48 @@ def test_judging_ends_within_the_command_timeout(tmp_path, recording_min):
     assert board.waited() - 60 < SshClient("h", "u", "p").command_timeout - 30
 
 
+# --- 되살리는 감시 ---
+
+TICK_FAILED = "[CAM][chk_cam_operate.sh:1884] liveness tick failed rc=70"
+RESTART = "[RST][chk_cam_operate.sh:1692] request gstapp_restart (retry=1 boot=0 total=1)"
+
+
+def test_board_whose_watch_cannot_read_the_recovery_record_fails(tmp_path):
+    """pim-package-jhw#193 의 재현: 감시가 8번 실패하고, 파일을 보는 감시가 47초 뒤에 gstApp 을 띄웠다."""
+    board = Board(tmp_path, restart_sec=47)
+    board.log(*((2 + 5 * i, TICK_FAILED) for i in range(8)), (47, RESTART))
+    assert board.judge()[0]
+    assert board.judge(WATCH) == (False, "FAIL liveness tick failed rc=70, 8 times")
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "bash"])
+def test_only_this_failure_after_the_kill_counts(tmp_path, shell):
+    board = Board(tmp_path)
+    board.log((-3600, TICK_FAILED), (-1, TICK_FAILED), (3, TICK_FAILED.replace("70", "69")), (9, RESTART))
+    assert board.judge(WATCH, shell=shell) == (True, "OK 2 lines")
+    board.log((-1, RESTART), (0, TICK_FAILED))
+    assert board.judge(WATCH, shell=shell) == (False, "FAIL liveness tick failed rc=70, 1 times")
+
+
+def test_failure_in_the_log_that_was_rotated_away_counts(tmp_path):
+    board = Board(tmp_path)
+    board.log((3, TICK_FAILED), (4, TICK_FAILED), name=f"{LOG}-20270103")
+    board.log((60, RESTART))
+    assert board.judge(WATCH) == (False, "FAIL liveness tick failed rc=70, 2 times")
+
+
+def test_watch_is_not_judged_without_a_log_or_a_kill(tmp_path):
+    board = Board(tmp_path)
+    assert board.judge(WATCH) == (False, "FAIL no log since the kill")
+    board.log((-5, RESTART))
+    assert board.judge(WATCH) == (False, "FAIL no log since the kill")
+    board.log((5, RESTART))
+    (tmp_path / "tmp/pim_fault_recording").write_text("NOT_KILLED gstApp not found\n")
+    assert board.judge(WATCH) == (False, "FAIL gstApp was not killed")
+    (tmp_path / "tmp/pim_fault_recording").unlink()
+    assert board.judge(WATCH) == (False, "FAIL gstApp was not killed")
+
+
 # --- 강제 종료 ---
 
 def _ready(root, *, at=0, recording_min=1, enabled=(0, 1, 2, 3), open_channels=(0, 1, 2, 3), ext="mp4", pid="100"):
@@ -300,9 +350,10 @@ def test_kill_then_judge_uses_the_same_record(tmp_path):
 
 # --- 케이스와 plan ---
 
-@pytest.mark.parametrize("restarts", [True, False])
-def test_plan_kills_once_judges_and_cleans_up(tmp_path, monkeypatch, restarts):
+@pytest.mark.parametrize("restarts,tick_failed", [(True, False), (True, True), (False, False)])
+def test_plan_kills_once_judges_and_cleans_up(tmp_path, monkeypatch, restarts, tick_failed):
     board, _ = _ready(tmp_path)
+    board.log((5, TICK_FAILED if tick_failed else RESTART))
     if restarts:
         board.put("pid", "200", at=20)
         for start, sec in board.recordings(20):
@@ -331,7 +382,7 @@ def test_plan_kills_once_judges_and_cleans_up(tmp_path, monkeypatch, restarts):
     plan = dataclasses.replace(load_plan(str(ROOT / "plans/fault_injection.yaml")), cases={"regression": [CASE]})
     [done] = execute_plan(plan, str(ROOT), ssh_factory=lambda *_a: Ssh(), setup_factory=SetupManager,
                           engine_factory=engine)
-    assert done.passed is restarts, done
+    assert done.passed is (restarts and not tick_failed), done
     assert done.error is None and done.retries_used == 0
     assert (tmp_path / "killed").read_text().count("-9 -x gstApp") == 1
     assert (tmp_path / "pid").read_text() == ("200\n" if restarts else "300\n")
