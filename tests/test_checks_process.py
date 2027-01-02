@@ -3,11 +3,13 @@ tests/test_checks_process.py - ProcessCheck 단위 테스트
 """
 from __future__ import annotations
 
+import pathlib
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 
-from checks.process import ProcessCheck
+from checks.process import ProcessCheck, find_process
 from tests.proc_sample import gst_sample, stat_line
 
 
@@ -98,6 +100,52 @@ class TestProcessCheckCollect(unittest.TestCase):
         )
         self.assertEqual(sorted(data["running"]), sorted(all_procs))
         self.assertEqual(data["missing"], [])
+
+
+class _LocalShell:
+    """ssh.run 과 같은 규약: 종료 코드가 0 이 아니면 None."""
+
+    def run(self, command):
+        out = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=10)
+        return out.stdout if out.returncode == 0 else None
+
+
+class TestFindProcess(unittest.TestCase):
+    """실제 프로세스를 띄워 명령줄 검색이 그 프로그램만 찾는지 본다. 이름은 comm 한도 15자를 넘긴다."""
+
+    NAME = "qaProbe_for_pim_check"
+
+    def _found(self, argv, name=NAME):
+        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            return [int(p) for p in find_process(_LocalShell(), name)] == [proc.pid]
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_only_the_program_itself_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = pathlib.Path(tmp, f"{self.NAME}.sh")
+            script.write_text("#!/bin/bash\nkill -STOP $$\n")
+            script.chmod(0o755)
+            log = pathlib.Path(tmp, f"{self.NAME}.log")
+            log.touch()
+            for argv, expected in (
+                ([str(script), "12"], True),                       # 제품이 감시 스크립트를 띄우는 형태
+                (["/bin/bash", str(script)], True),
+                (["tail", "-f", str(log)], False),
+                (["tail", "-f", "/dev/null", str(script)], False),
+                (["bash", "-c", f"kill -STOP $$; : {self.NAME}"], False),
+            ):
+                with self.subTest(argv=argv):
+                    self.assertEqual(self._found(argv), expected)
+
+    def test_short_name_is_found_by_its_process_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            program = pathlib.Path(tmp, "qaProbeApp")
+            program.symlink_to("/usr/bin/tail")
+            self.assertTrue(self._found([str(program), "-f", "/dev/null"], "qaProbeApp"))
+            self.assertFalse(self._found(["tail", "-f", "/dev/null", str(program)], "qaProbeApp"))
 
 
 class TestProcessCheckValidate(unittest.TestCase):

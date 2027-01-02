@@ -44,6 +44,18 @@ def _interval_cpu(raw: str | None) -> float:
     return round((new_ticks - old_ticks) / (after - before), 1)
 
 
+def find_process(ssh, name: str) -> list[str]:
+    """실행 중인 프로그램 name 의 pid 들.
+
+    먼저 프로세스 이름으로 찾는다. 이름이 15자를 넘는 셸 스크립트는 그렇게 찾을 수 없어 명령줄로
+    다시 찾되, 프로그램 자신이거나 셸이 띄운 스크립트일 때만 인정한다. 인자에 이름이 들어 있을 뿐인
+    `tail -f gstApp.log` 같은 프로세스를 실행 중으로 세면 죽은 프로그램이 통과한다.
+    """
+    command_line = f"^([^ ]*sh )?([^ ]*/)?{name}(\\.sh)?( |$)"
+    found = ssh.run(f"pgrep -x {name}") or ssh.run(f"pgrep -f '{command_line}'")
+    return found.split() if found else []
+
+
 class ProcessCheck(BaseCheck):
     name = "process"
 
@@ -60,19 +72,10 @@ class ProcessCheck(BaseCheck):
         cpu_errors: dict[str, str] = {}
 
         for proc in all_procs:
-            # pgrep -x: 정확한 프로세스 이름 매칭 (바이너리)
-            # pgrep -f: 명령줄 전체 매칭 (셸 스크립트 폴백)
-            result = ssh.run(f"pgrep -x {proc}")
-            if not result:
-                result = ssh.run(f"pgrep -f {proc}")
-            # 빈 문자열("")도 '미기동'으로 취급. pgrep 은 매치 없으면 exit!=0 + 빈 stdout 을
-            # 내는데, ssh.run 이 "" 를 돌려주면 'result is not None' 으로는 안 걸러져
-            # splitlines()[0] 가 IndexError 를 냈다(리부트 직후 프로세스 미기동 윈도우).
-            # truthiness 로 None/"" 를 함께 처리한다.
-            lines = result.splitlines() if result else []
-            if lines:
+            pids = find_process(ssh, proc)
+            if pids:
                 running.append(proc)
-                pid = lines[0].strip()
+                pid = pids[0]
                 if proc == "gstApp":
                     # ps %cpu 는 시작 뒤 전체 평균이라, 지금 멈춰 있어도 한동안 높게 나온다
                     try:

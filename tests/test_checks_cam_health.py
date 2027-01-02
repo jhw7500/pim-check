@@ -75,6 +75,14 @@ class TestCamHealthValidate(unittest.TestCase):
     def setUp(self):
         self.check = CamHealthCheck()
 
+    def test_empty_observations_fail(self):
+        """gstApp 은 꺼진 채널도 N/A 로 적으므로 빈 목록은 정상일 때 나오지 않는다."""
+        snapshot = json.loads(_snapshot())
+        snapshot["observations"] = []
+        passed, reason = self.check.validate(_data(json.dumps(snapshot)), CONFIG)
+        self.assertFalse(passed)
+        self.assertEqual(reason, "observations is empty")
+
     def test_pass_on_fresh_snapshot(self):
         # observed 2122000ms, uptime 2123s → age 1000ms < 5000ms.
         passed, reason = self.check.validate(_data(_snapshot()), CONFIG)

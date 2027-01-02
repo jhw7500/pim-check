@@ -36,6 +36,7 @@ class _Gate:
     fixed: list = []
     new_cases: list = []
     known_warns: list = []
+    board_down: list = []
 
 
 def _read(path):

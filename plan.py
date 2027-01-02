@@ -108,6 +108,7 @@ class GateResult:
     fixed: list = field(default_factory=list)
     new_cases: list = field(default_factory=list)
     known_warns: list = field(default_factory=list)
+    board_down: list = field(default_factory=list)   # 지켜보는 중 보드가 꺼지거나 재부팅한 케이스
 
 
 # ── Linting ──────────────────────────────────────────────────────
@@ -1132,6 +1133,7 @@ def evaluate_gate(plan: Plan,
          - fixed: 이전 FAIL, 이번 PASS
          - new_cases: baseline에 없음
       3. verdict:
+         - 지켜보는 중 보드가 꺼지거나 재부팅한 케이스가 있으면 → 합격선과 상관없이 FAIL
          - fail_on_new_failure=true이고 regressions 있으면 → FAIL
          - 그 외 pass_rate < threshold_pass_rate → FAIL
          - 그 외 known_warns 있으면 → WARN, 없으면 → PASS
@@ -1174,9 +1176,11 @@ def evaluate_gate(plan: Plan,
     total = len(executions)
     pass_rate = (pass_count / total) if total > 0 else 0.0
 
+    board_down = [exe.case_name for exe in executions if _board_went_down(exe.results)]
+
     # Unknown target recovery overrides even a permissive pass-rate policy.
     # verdict
-    if has_unverified_recovery(executions):
+    if has_unverified_recovery(executions) or board_down:
         verdict = "FAIL"
     elif fail_on_regression and regressions:
         verdict = "FAIL"
@@ -1194,6 +1198,7 @@ def evaluate_gate(plan: Plan,
         fixed=fixed,
         new_cases=new_cases,
         known_warns=known_warns,
+        board_down=board_down,
     )
 
 
@@ -1218,6 +1223,11 @@ def _execution_to_dict(exe: CaseExecution) -> dict:
     }
 
 
+def board_down_line(gate: GateResult) -> str:
+    """합격선을 넘고도 실패한 이유 한 줄. board_down 이 있을 때만 쓴다."""
+    return f"Board went down or rebooted ({len(gate.board_down)}): {', '.join(gate.board_down)}"
+
+
 def _gate_result_to_dict(gate: GateResult) -> dict:
     return {
         "verdict": gate.verdict,
@@ -1226,6 +1236,7 @@ def _gate_result_to_dict(gate: GateResult) -> dict:
         "fixed": gate.fixed,
         "new_cases": gate.new_cases,
         "known_warns": gate.known_warns,
+        **({"board_down": gate.board_down} if gate.board_down else {}),
     }
 
 
@@ -1302,6 +1313,7 @@ def _render_html(plan: Plan, executions: list[CaseExecution],
             f"<td>{exe.duration_sec}s{retry_str}</td></tr>"
         )
 
+    down = f"<p>{board_down_line(gate)}</p>" if gate.board_down else ""
     diff = ""
     if gate.regressions or gate.fixed or gate.new_cases:
         diff = "<h2>Baseline Diff</h2><ul>"
@@ -1333,7 +1345,7 @@ def _render_html(plan: Plan, executions: list[CaseExecution],
         f"<h1>{plan.name}</h1><p>{plan.description}</p>"
         f"<p>Host: {host} / Timestamp: {timestamp}</p>"
         f"<div class='verdict v-{gate.verdict}'>VERDICT: {gate.verdict} (pass_rate={gate.pass_rate})</div>"
-        f"{diff}{known}"
+        f"{down}{diff}{known}"
         f"<h2>Cases ({len(executions)})</h2>"
         f"<table><tr><th>Section</th><th>Case</th><th>Status</th><th>Duration</th></tr>"
         f"{''.join(rows)}</table></body></html>"
@@ -1360,6 +1372,8 @@ def _render_markdown_summary(plan: Plan, executions: list[CaseExecution],
     lines.append(f"# {plan.name}")
     lines.append("")
     lines.append(f"**Verdict:** `{gate.verdict}` (pass_rate={gate.pass_rate})")
+    if gate.board_down:
+        lines.append(f"**{board_down_line(gate)}**")
     lines.append(f"**Cases:** {passed}/{total} passed, {failed} failed")
     lines.append(f"**Host:** `{host}` / **Timestamp:** `{timestamp}`")
     if plan.description:

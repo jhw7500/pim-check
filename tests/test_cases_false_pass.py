@@ -59,6 +59,36 @@ def test_ord_vcm_case_writes_every_value_it_expects(path):
         f"pgrep -x {p} > /dev/null && echo RUNNING || echo STOPPED" for p in ("ord", "vcm")]
 
 
+# --- 카메라 주소를 읽지 못했을 때 ---
+
+ADDRESS_ITEMS = [(p.stem, i) for p in sorted((ROOT / "profiles/generated").glob("*.yaml"))
+                 for i in yaml.safe_load(p.read_text())["checks"].get("custom_commands") or []
+                 if i["command"].startswith("i2cdetect")]
+
+
+def _scan(*found):
+    rows = [f"{r}0: " + " ".join(f"{r}{c:x}" if f"{r}{c:x}" in found else "--" for c in range(16)) for r in range(8)]
+    return "\n".join(["     " + "  ".join("0123456789abcdef"), *rows]) + "\n"
+
+
+@pytest.mark.parametrize("scan, output", [
+    (None, "NO_SCAN"),                       # 도구가 없거나 버스를 열지 못함
+    (_scan().split("40:")[0], "NO_SCAN"),    # 도중에 끊김
+    (_scan(), ""),
+    (_scan("11", "12", "48"), "11,12"),
+], ids=["tool-failed", "cut-short", "no-camera", "dual"])
+def test_failed_address_scan_is_not_read_as_no_camera(scan, output, tmp_path):
+    """기대값이 빈 출력인 항목은 i2cdetect 가 실패해도 통과했다."""
+    tool = tmp_path / "i2cdetect"
+    tool.write_text("#!/bin/sh\nexit 1\n" if scan is None else f"#!/bin/sh\ncat <<'E'\n{scan}E\n")
+    tool.chmod(0o755)
+    assert {i["expected"] for _, i in ADDRESS_ITEMS} == {"", "11,12"}
+    outputs = {subprocess.run(["sh", "-c", c], capture_output=True, text=True, timeout=10,
+                              env={"PATH": f"{tmp_path}:/usr/bin:/bin"}).stdout.strip()
+               for c in {i["command"] for _, i in ADDRESS_ITEMS}}
+    assert outputs == {output}
+
+
 # --- 릴리스 plan ---
 
 def test_release_plan_watches_frames_in_every_case():
