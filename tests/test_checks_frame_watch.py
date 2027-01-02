@@ -347,14 +347,25 @@ def test_watch_that_cannot_start_ends_in_minutes(happen, shown, run_plan):
     assert sec < 600
 
 
-@pytest.mark.parametrize("until, passed", [(290, True), (350, False)])
-def test_frames_that_arrive_after_the_start_wait_do_not_start_the_watch(until, passed, run_plan):
-    """프레임이 5분 안에 들어오지 않았으면, 실패로 끝내기 전에 뒤늦게 들어와도 시작하지 않는다."""
+@pytest.mark.parametrize("until, took, passed", [
+    (260, 7, True),     # 275초에 다 읽은 값에서 보인다
+    (310, 7, False),    # 342초에 다 읽은 값에서 처음 보인다
+    (350, 7, False),    # 실패로 정해진 뒤에 들어온다
+    (280, 11.9, True),  # 299.5초에 다 읽은 값에서 보인다
+    (280, 12, False),   # 300초에 다 읽은 값에서 처음 보인다
+])
+def test_watch_starts_only_from_a_reading_within_the_start_wait(until, took, passed, run_plan):
+    """5분 안에 읽은 값에서 프레임이 보이지 않았으면, 그 뒤에 읽은 값으로는 시작하지 않는다."""
     board = Board()
     board.codes = [(2, 0, until, "DISABLED")]
-    done, sec = run_plan(board)
+    done, sec = run_plan(board, took=took)
     assert done.passed is passed and (sec < 600) is not passed
     assert passed or _frame(done)["reason"] == "watch not started in 300s, no frames from ch2 (DISABLED)"
+
+
+def test_first_reading_slower_than_the_start_wait_fails_by_name(run_plan):
+    done, _sec = run_plan(Board(), took=301)
+    assert _frame(done)["reason"] == f"watch not started in 300s, {PATH} not present or not updating"
 
 
 def test_restart_before_the_watch_starts_is_not_counted(run_plan):

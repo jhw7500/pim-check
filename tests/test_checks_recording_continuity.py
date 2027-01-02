@@ -298,8 +298,8 @@ def test_commands_only_read_the_board():
 
 @pytest.fixture
 def run_plan(monkeypatch):
-    """보드 시각을 sleep 만큼 옮기며 플랜을 돌려 (recording 결과, 걸린 분) 을 돌려준다."""
-    def _run(board):
+    """보드 시각을 sleep 만큼 옮기며 플랜을 돌려 (마지막 점검의 결과, 걸린 분) 을 돌려준다."""
+    def _run(board, *others):
         began = board.now
 
         def sleep(sec):
@@ -308,8 +308,15 @@ def run_plan(monkeypatch):
         monkeypatch.setattr(verify_retry.time, "sleep", sleep)
         monkeypatch.setattr(verify_retry.time, "time", lambda: board.now.timestamp())
         plan = load_plan(PLAN)
-        [done] = execute_plan(plan, PROFILES, ssh_factory=lambda *_a: board, engine_factory=OnlyRecording)
-        [result] = done.results
+
+        def factory(ssh, profile):
+            engine = OnlyRecording(ssh, profile)
+            engine.checks.extend(others)
+            return engine
+
+        [done] = execute_plan(plan, PROFILES, ssh_factory=lambda *_a: board, engine_factory=factory)
+        assert len(done.results) == 1 + len(others)
+        result = done.results[-1]
         return result, (board.now - began).total_seconds() / 60
     return _run
 
@@ -494,6 +501,38 @@ def test_plan_waits_until_the_window_is_full(run_plan):
     result, minutes = run_plan(Board(uptime_min=5))
     assert result["passed"], result["reason"]
     assert 30 <= minutes <= 33
+
+
+class Other:
+    """시험을 시작하고 정한 분 동안만 실패하는 다른 점검."""
+    name = "other"
+
+    def __init__(self, board, since, until):
+        self.board = board
+        self.since, self.until = (board.now + timedelta(minutes=m) for m in (since, until))
+
+    def collect(self, *_args):
+        return {}
+
+    def validate(self, *_args):
+        return (not self.since <= self.board.now < self.until, "TEMP 95")
+
+
+@pytest.mark.parametrize("before_full", [10, 3])
+def test_other_failure_that_ended_the_wait_is_not_read_away(before_full, run_plan):
+    """구간을 기다리다 다른 점검이 세 번 이어서 실패해 끝났으면, 바로 돌아와도 지우거나 통과로 바꾸지 않는다."""
+    _result, full = run_plan(Board(uptime_min=20))
+    board = Board(uptime_min=20)
+    since = full - before_full
+    result, minutes = run_plan(board, Other(board, since, since + 2.5))
+    assert not result["passed"] and result["reason"] == "TEMP 95"
+    assert minutes == since + 2
+
+
+def test_other_failure_that_comes_back_does_not_end_the_wait(run_plan):
+    board = Board(uptime_min=20)
+    result, minutes = run_plan(board, Other(board, 5, 6.5))
+    assert result["passed"] and minutes == run_plan(Board(uptime_min=20))[1]
 
 
 def test_plan_stops_early_on_a_gap(run_plan):
