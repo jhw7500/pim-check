@@ -36,7 +36,9 @@ cases:                       # 필수, regression / delta 중 최소 하나는 �
 execution:
   reset_mode: reboot          # reboot (기본) | camera_hard (edgeconf-only)
   stop_on_fail: false        # 첫 FAIL 시 중단 여부
-  case_retry: 0              # 케이스별 재시도 (0 = no retry)
+  case_retry: 0              # 케이스별 재시도 (0 = no retry). 지켜보는 중 보드가 꺼지거나
+                             # 재부팅한 케이스, 끊긴 뒤 같은 부팅인지 확인하지 못한 케이스는
+                             # 재시도하지 않고 실패로 남긴다
   retry_wait_sec: 0          # 재시도 사이 대기
   reboot_wait_sec: 300       # 재부팅 후 대기 (초)
   wait_between_cases: 0      # 케이스 간 인터벌
