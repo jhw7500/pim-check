@@ -13,7 +13,8 @@ RecordingCheck 가 checks.recording.continuity 설정이 있을 때만 쓴다. �
 밀면 앞에서 본 빈 분이 구간을 벗어나 통과한다.
 
 파일 이름이 시각이라, 판정할 녹화가 시작된 뒤에 보드 시계가 1분 이상 바뀌거나 재부팅하면 판정할 수
-없어 실패로 끝낸다. 그 전(NTP 첫 동기화 등)이면 구간을 새로 잡는다.
+없어 실패로 끝낸다. 그 전(NTP 첫 동기화 등)이면 구간을 새로 잡는다. 처음 읽기 전에 바뀐 것은 알 수
+없다. startup_grace_sec 안이면 그때 쓰던 파일까지 판정에서 빠지고, 그 뒤면 빠진 분으로 나온다.
 
 설정 (checks.recording.continuity, 기본 없음 = 끔):
   window_min: 30              # 판정할 구간(분)
@@ -107,8 +108,12 @@ def _boot(data: dict) -> datetime:
 
 
 def _steady(data: dict, cfg: dict) -> datetime:
-    """부팅 뒤 녹화가 자리 잡은 것으로 보는 첫 분."""
-    return (_boot(data) + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0) + MINUTE
+    """판정할 수 있는 첫 분. 부팅 뒤 startup_grace_sec 안에 시작한 파일이 담는 분은 모두 뺀다.
+
+    그 파일은 짧을 수 있고, 그사이 시계가 맞춰졌으면 옛 시각의 이름이다.
+    """
+    grace_end = (_boot(data) + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0)
+    return grace_end + data["recording_min"] * MINUTE
 
 
 def _window(data: dict, cfg: dict) -> tuple[datetime, datetime]:
@@ -143,7 +148,7 @@ def _judged(data: dict, channel: str, minutes: list[datetime]) -> list[tuple[dat
 def _set_start(ssh, data: dict, cfg: dict) -> None:
     """판정할 첫 분(start)을 정한다. 시계가 바뀌었거나 재부팅해 판정할 수 없으면 moved_sec 만 적는다."""
     now, boot = _time(data["now"]), _boot(data)
-    start = max(_window(data, cfg)[0], _steady(data, cfg))  # 부팅 직후의 분은 뺀다
+    start = max(_window(data, cfg)[0], _steady(data, cfg))
     boot_before, before, read_at = _last_read.get(ssh, (boot, start, now))
     moved = abs(boot - boot_before)
     if moved > _CLOCK_JITTER and before > read_at:  # 판정할 녹화가 아직 시작되지 않았다
@@ -211,7 +216,6 @@ def validate(data: dict, cfg: dict) -> tuple[bool, str]:
         return (False, f"board clock changed or board rebooted during the recording (moved {data['moved_sec']}s)")
 
     minutes, waiting = _minutes(data, cfg)
-    steady = _steady(data, cfg)
     length = data["recording_min"] * 60
     tolerance = cfg["duration_tolerance_sec"]
     problems, counts = [], []
@@ -225,9 +229,7 @@ def validate(data: dict, cfg: dict) -> tuple[bool, str]:
         unreadable = [f"{s:%H:%M}" for s, d in durations if d is None]
         if unreadable:
             problems.append(f"{ch} {len(unreadable)} files do not open: {_listed(unreadable)}")
-        # 부팅 직후에 시작한 파일은 짧을 수 있어 길이는 묻지 않는다
-        wrong = [f"{s:%H:%M}={d:.1f}s" for s, d in durations
-                 if d is not None and s >= steady and abs(d - length) > tolerance]
+        wrong = [f"{s:%H:%M}={d:.1f}s" for s, d in durations if d is not None and abs(d - length) > tolerance]
         if wrong:
             problems.append(f"{ch} {len(wrong)} files are not {length}s ±{tolerance}s: {_listed(wrong)}")
         counts.append(f"{ch} {len(judged)} files")

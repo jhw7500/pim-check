@@ -159,14 +159,6 @@ def test_file_that_began_before_the_window_is_opened(length, shown):
     assert judge(board) == (False, shown)
 
 
-@pytest.mark.parametrize("length, passed", [(480.0, True), (None, False)])
-def test_first_file_after_boot_may_be_short_but_must_open(length, passed):
-    """부팅(13:54) 직후 3분 안에 시작한 파일은 길이를 묻지 않는다."""
-    board = Board(uptime_min=46, recording_min=10)
-    board.duration[0, "13:54"] = length
-    assert judge(board)[0] is passed
-
-
 def test_many_bad_files_are_shortened():
     board = Board()
     board.duration.update({(0, f"14:{m}"): None for m in range(10, 17)})
@@ -340,14 +332,26 @@ def test_plan_passes_an_old_board_at_once(run_plan):
 @pytest.mark.parametrize("second", [0, 29, 30, 59])
 @pytest.mark.parametrize("recording_min", [1, 10, 30])
 def test_plan_judges_at_once_from_the_uptime_it_states(recording_min, second, run_plan):
-    """플랜 설명의 "켜진 지 (36 + recording_time)분"."""
+    """플랜 설명의 "켜진 지 (35 + 2 x recording_time)분"."""
     now = NOW.replace(second=second)
-    result, minutes = run_plan(Board(now=now, uptime_min=36 + recording_min, recording_min=recording_min))
+    result, minutes = run_plan(Board(now=now, uptime_min=35 + 2 * recording_min, recording_min=recording_min))
     assert result["passed"] and minutes == 0
-    assert run_plan(Board(now=now, uptime_min=34 + recording_min, recording_min=recording_min))[1] > 0
+    assert run_plan(Board(now=now, uptime_min=33 + 2 * recording_min, recording_min=recording_min))[1] > 0
 
 
-@pytest.mark.parametrize("recording_min, passed", [(25, True), (30, False)])
+@pytest.mark.parametrize("lost", ["missing", None, 480.0])
+def test_first_file_after_boot_is_not_judged(lost, run_plan):
+    """부팅(13:54)하고 3분 안에 시작한 파일은 없거나 안 열리거나 짧아도 된다."""
+    board = Board(uptime_min=46, recording_min=10)
+    if lost == "missing":
+        board.missing.add((0, "13:54"))
+    else:
+        board.duration[0, "13:54"] = lost
+    result, _minutes = run_plan(board)
+    assert result["passed"], result["reason"]
+
+
+@pytest.mark.parametrize("recording_min, passed", [(12, True), (14, False)])
 def test_plan_cannot_fill_the_window_of_a_new_board_with_long_files(recording_min, passed, run_plan):
     result, _minutes = run_plan(Board(uptime_min=0, recording_min=recording_min))
     assert result["passed"] is passed
@@ -419,10 +423,28 @@ def test_clock_set_while_a_long_file_is_written_does_not_fail_a_good_board(
     assert result["passed"], result["reason"]
 
 
+@pytest.mark.parametrize("second", [0, 59])
+@pytest.mark.parametrize("after_sec", [0, 50, 170])
+@pytest.mark.parametrize("ahead", [AHEAD[0], AHEAD[2], AHEAD[5]])
+@pytest.mark.parametrize("recording_min, uptime_min", [(1, 1), (3, 5), (3, 39), (5, 1), (5, 41), (10, 1), (10, 46), (10, 55)])
+def test_clock_set_before_the_first_read_does_not_fail_a_good_board(
+        recording_min, uptime_min, ahead, after_sec, second, run_plan):
+    """부팅하고 3분 안에 시계가 맞춰진 것은 그 뒤에 읽기 시작해서는 알 수 없다."""
+    result, _minutes = run_plan(ClockSet(timedelta(seconds=after_sec), ahead, now=NOW.replace(second=second),
+                                         uptime_min=uptime_min, recording_min=recording_min))
+    assert result["passed"], result["reason"]
+
+
+def test_clock_set_later_but_before_the_first_read_shows_as_a_gap(run_plan):
+    """플랜 설명의 "빠진 분으로 나올 수 있다"."""
+    result, _minutes = run_plan(ClockSet(timedelta(minutes=10), timedelta(hours=1), uptime_min=37))
+    assert not result["passed"] and "no recording for" in result["reason"]
+
+
 @pytest.mark.parametrize("second", [0, 20, 59])
 @pytest.mark.parametrize("recording_min, passed", [(12, True), (15, False)])
 def test_plan_states_the_longest_file_for_a_clock_set_after_boot(recording_min, passed, second, run_plan):
-    """플랜 설명의 "12분만 넘어도 실패할 수 있다". 누락이 아니라 시간 부족으로 끝난다."""
+    """플랜 설명의 "12분을 넘거나". 누락이 아니라 시간 부족으로 끝난다."""
     result, _minutes = run_plan(ClockSet(timedelta(seconds=205), timedelta(hours=1), now=NOW.replace(second=second),
                                          uptime_min=1, recording_min=recording_min))
     assert result["passed"] is passed
