@@ -89,6 +89,12 @@ def _parse(output: str) -> dict:
     return data
 
 
+def _steady(data: dict, cfg: dict) -> datetime:
+    """부팅 뒤 녹화가 자리 잡은 것으로 보는 첫 분."""
+    boot = datetime.strptime(data["now"], "%Y%m%d%H%M%S") - timedelta(seconds=data["uptime_sec"])
+    return (boot + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0) + MINUTE
+
+
 def _minutes(data: dict, cfg: dict) -> tuple[list[datetime], int]:
     """(지금 판정할 수 있는 분, 구간이 다 차려면 더 기다릴 분).
 
@@ -98,15 +104,23 @@ def _minutes(data: dict, cfg: dict) -> tuple[list[datetime], int]:
     settled = (now - timedelta(seconds=cfg["settle_sec"])).replace(second=0)
     last = settled - data["recording_min"] * MINUTE
     first = last - (cfg["window_min"] - 1) * MINUTE
-    boot = now - timedelta(seconds=data["uptime_sec"])
-    steady = (boot + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0) + MINUTE
-    start = max(first, steady)
+    start = max(first, _steady(data, cfg))
     return [start + i * MINUTE for i in range((last - start) // MINUTE + 1)], (start - first) // MINUTE
 
 
 def _starts(data: dict, channel: str) -> dict[datetime, str]:
     return {datetime.strptime(stamp, "%Y%m%d_%H%M"): path
             for stamp, path in data["files"].get(channel, {}).items()}
+
+
+def _covers(start: datetime, minute: datetime, data: dict) -> bool:
+    return start <= minute < start + data["recording_min"] * MINUTE
+
+
+def _judged(data: dict, channel: str, minutes: list[datetime]) -> list[tuple[datetime, str]]:
+    """구간에 조금이라도 걸친 파일. 구간 앞에서 시작한 파일도 들어간다."""
+    return sorted((s, p) for s, p in _starts(data, channel).items()
+                  if any(_covers(s, m, data) for m in minutes))
 
 
 def collect(ssh, cfg: dict) -> dict:
@@ -119,9 +133,7 @@ def collect(ssh, cfg: dict) -> dict:
     minutes, waiting = _minutes(data, cfg)
     if waiting:
         return data  # 구간이 차기 전에는 파일을 열어 보지 않는다
-    # 구간 앞에서 시작해 걸친 파일은 부팅 직후의 짧은 파일일 수 있어 길이를 보지 않는다
-    wanted = [path for ch in data["channels"] for start, path in sorted(_starts(data, ch).items())
-              if start in minutes]
+    wanted = [path for ch in data["channels"] for _start, path in _judged(data, ch, minutes)]
     output = ssh.run(probe_command(wanted)) if wanted else None
     for line in (output or "").splitlines():
         path, _, value = line.partition("\t")
@@ -157,22 +169,23 @@ def validate(data: dict, cfg: dict) -> tuple[bool, str]:
         return (False, "no enabled channel, nothing is recorded")
 
     minutes, waiting = _minutes(data, cfg)
+    steady = _steady(data, cfg)
     length = data["recording_min"] * 60
     tolerance = cfg["duration_tolerance_sec"]
     problems, counts = [], []
     for ch in data["channels"]:
         starts = _starts(data, ch)
-        missing = [m for m in minutes
-                   if not any(s <= m < s + data["recording_min"] * MINUTE for s in starts)]
+        missing = [m for m in minutes if not any(_covers(s, m, data) for s in starts)]
         if missing:
             problems.append(f"{ch} no recording for {len(missing)} min: {_ranges(missing)}")
-        judged = [] if waiting else sorted((s, p) for s, p in starts.items() if s in minutes)
+        judged = [] if waiting else _judged(data, ch, minutes)
         durations = [(s, data["durations"].get(p)) for s, p in judged]
         unreadable = [f"{s:%H:%M}" for s, d in durations if d is None]
         if unreadable:
             problems.append(f"{ch} {len(unreadable)} files do not open: {_listed(unreadable)}")
+        # 부팅 직후에 시작한 파일은 짧을 수 있어 길이는 묻지 않는다
         wrong = [f"{s:%H:%M}={d:.1f}s" for s, d in durations
-                 if d is not None and abs(d - length) > tolerance]
+                 if d is not None and s >= steady and abs(d - length) > tolerance]
         if wrong:
             problems.append(f"{ch} {len(wrong)} files are not {length}s ±{tolerance}s: {_listed(wrong)}")
         counts.append(f"{ch} {len(judged)} files")

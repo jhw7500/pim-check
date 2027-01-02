@@ -70,15 +70,16 @@ def judge(board, config=CONFIG):
     return check.validate(check.collect(board, config), config)
 
 
-@pytest.mark.parametrize("board", [
-    Board(), Board(recording_min=3), Board(channels=(2,)), Board(folder="/dev/shm/recordings"),
-    Board(folder="/mnt/sd_cam/recycle/20270102_14"), Board(now=datetime(2027, 1, 2, 0, 10, 5)),
+@pytest.mark.parametrize("board, files", [
+    (Board(), 30), (Board(channels=(2,)), 30), (Board(folder="/dev/shm/recordings"), 30),
+    (Board(folder="/mnt/sd_cam/recycle/20270102_14"), 30), (Board(now=datetime(2027, 1, 2, 0, 10, 5)), 30),
+    (Board(recording_min=3), 11),  # 14:05 부터 보므로 14:04 에 시작한 파일도 걸친다
 ])
-def test_unbroken_recording_passes(board):
+def test_unbroken_recording_passes(board, files):
     passed, reason = judge(board)
     assert passed, reason
     for n in range(4):
-        assert (f"ch{n} {30 // board.recording_min} files" in reason) is board.enabled[n]
+        assert (f"ch{n} {files} files" in reason) is board.enabled[n]
 
 
 def test_result_names_the_judged_minutes():
@@ -126,6 +127,25 @@ def test_file_length_is_checked(length, shown):
     passed, reason = judge(board)
     assert passed is (shown is None)
     assert shown is None or reason == shown
+
+
+@pytest.mark.parametrize("length, shown", [
+    (None, "ch0 1 files do not open: 13:50"),
+    (120.0, "ch0 1 files are not 600s ±5s: 13:50=120.0s"),
+])
+def test_file_that_began_before_the_window_is_opened(length, shown):
+    """10분짜리 파일이면 13:50 에 시작한 파일이 구간의 첫 두 분(13:58, 13:59)을 담는다."""
+    board = Board(recording_min=10)
+    board.duration[0, "13:50"] = length
+    assert judge(board) == (False, shown)
+
+
+@pytest.mark.parametrize("length, passed", [(480.0, True), (None, False)])
+def test_first_file_after_boot_may_be_short_but_must_open(length, passed):
+    """부팅(13:54) 직후 3분 안에 시작한 파일은 길이를 묻지 않는다."""
+    board = Board(uptime_min=46, recording_min=10)
+    board.duration[0, "13:54"] = length
+    assert judge(board)[0] is passed
 
 
 def test_many_bad_files_are_shortened():
@@ -296,6 +316,33 @@ def OnlyRecording(ssh, profile):
 def test_plan_passes_an_old_board_at_once(run_plan):
     result, minutes = run_plan(Board())
     assert result["passed"] and minutes == 0
+
+
+@pytest.mark.parametrize("second", [0, 29, 30, 59])
+@pytest.mark.parametrize("recording_min", [1, 10, 30])
+def test_plan_judges_at_once_from_the_uptime_it_states(recording_min, second, run_plan):
+    """플랜 설명의 "켜진 지 (36 + recording_time)분"."""
+    now = NOW.replace(second=second)
+    result, minutes = run_plan(Board(now=now, uptime_min=36 + recording_min, recording_min=recording_min))
+    assert result["passed"] and minutes == 0
+    assert run_plan(Board(now=now, uptime_min=34 + recording_min, recording_min=recording_min))[1] > 0
+
+
+@pytest.mark.parametrize("recording_min, passed", [(25, True), (30, False)])
+def test_plan_cannot_fill_the_window_of_a_new_board_with_long_files(recording_min, passed, run_plan):
+    result, _minutes = run_plan(Board(uptime_min=0, recording_min=recording_min))
+    assert result["passed"] is passed
+    assert passed or is_stabilization_reason(result["reason"])
+
+
+@pytest.mark.parametrize("at, passed", [("14:07", True), ("14:08", True), ("14:09", False)])
+def test_gap_in_the_first_two_minutes_can_leave_the_window(at, passed, run_plan):
+    """처음 읽은 구간은 14:07 부터다. 밀려나 통과하면 결과에 적힌 구간은 그 분 뒤에서 시작한다."""
+    board = Board()
+    board.missing.add((2, at))
+    result, _minutes = run_plan(board)
+    assert result["passed"] is passed
+    assert not passed or f"{at} " < result["reason"].split("(")[1]
 
 
 def test_plan_waits_until_the_window_is_full(run_plan):
