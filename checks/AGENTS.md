@@ -22,6 +22,7 @@ QA 체크 모듈 디렉토리. `BaseCheck` 추상 클래스를 상속하는 13�
 | `log.py` | `LogCheck` — journalctl 에러 로그 패턴 매칭 (kernel panic, OOM 등) |
 | `recording.py` | `RecordingCheck` — gstApp 로그의 `Session complete` 유무. `recording.continuity` 를 설정하면 아래 판정을 쓴다 |
 | `recording_continuity.py` | 최근 N분의 녹화 파일이 켜진 채널마다 빠짐없이 있고, 열리고, 길이가 맞는지 판정하는 함수들. 구간이 덜 찼으면 `NEED_RECORDING_WINDOW` stabilization 토큰 |
+| `frame_watch.py` | `frame_flow` 에 `watch_hours` 를 켰을 때 쓰는 함수들. 읽을 때마다 누적 프레임 수를 앞의 값과 비교해 채널별 fps, 재부팅, gstApp 재시작, 메모리를 적고, 시간이 차기 전에는 `NEED_FRAME_WATCH` stabilization 토큰 |
 | `custom.py` | `CustomCommandCheck` — YAML 정의 커스텀 명령 실행 + 위험 명령 차단 |
 | `legacy.py` | `LegacyFileCheck` — 존재하면 안 되는 레거시 파일 검사 |
 | `target_identity.py` | `TargetIdentityCheck` — allowlisted module/file SHA·version identity를 `SshClient.run()`으로 수집 (`hardware_evidence` scope) |

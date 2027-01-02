@@ -49,6 +49,8 @@ _START_LOCK = threading.Lock()
 # hw-verify-plan.yml 도 같은 값을 쓴다. 런이 끝나면 예약은 바로 풀린다.
 RESERVE_WRAPPER = os.path.join(REPO_DIR, "scripts", "with_pim_board.sh")
 RESERVE_FOR = "12h"
+# 12시간을 넘게 도는 plan. 긴 예약은 만료 31분 전에 시험을 끝내므로 그만큼 더 잡는다.
+RESERVE_LONG = {"long_watch": "13h"}
 # 예약 응답은 보통 1초 안에 온다. 이 시간이 지나도 시험이 시작되지 않으면 시작하지 않은 것으로 본다.
 RESERVE_TIMEOUT = 15.0
 RUN_STARTED_MARK = "pim_web_viewer: run started"
@@ -183,7 +185,9 @@ def _spawn_one_target(events_dir: str, clean: dict, until_pass: bool) -> int:
             argv.append("--until-pass")
         if board:
             child_env["PIM_BOARD_ID"] = board
-            argv = [RESERVE_WRAPPER, "--for", RESERVE_FOR,
+            long_for = RESERVE_LONG.get(clean["plan"])
+            argv = [RESERVE_WRAPPER, "--for", long_for or RESERVE_FOR,
+                    *(("--long-lease", "true") if long_for else ()),
                     "--purpose", f"dashboard: {clean['plan']}", "--",
                     "/bin/sh", "-c", 'echo "$0"; exec "$@"', RUN_STARTED_MARK, *argv]
         proc = subprocess.Popen(

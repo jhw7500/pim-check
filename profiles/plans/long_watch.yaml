@@ -1,0 +1,51 @@
+# long_watch.yaml — 12시간 감시 (읽기 전용)
+#
+# 1분마다 채널별 fps 와 gstApp 메모리를 읽어 적는다. 보드의 설정을 바꾸거나 재부팅하지 않는다.
+# 켜진 채널의 fps 가 설정보다 10% 넘게 낮은 구간, 재부팅, gstApp 재시작이 하나라도 있으면 실패한다.
+# 감시 중에 설정의 fps 나 켜진 채널이 바뀌거나 gstApp 이 채널의 프레임 수를 내지 않아도 실패한다.
+# 이상을 보아도 12시간을 채워 모두 적은 뒤에 실패로 끝낸다. 메모리는 적기만 하고 판정하지 않는다.
+# fps 는 앞에서 읽은 뒤의 평균이다. 1분에 6초보다 짧게 멈춘 것은 10% 를 넘지 않아 걸리지 않는다.
+#
+# 켜진 채널의 프레임이 모두 들어올 때부터 시간을 잰다. 5분 안에 들어오지 않으면 실패한다.
+# 온도, 카메라 상태 같은 기본 점검도 1분마다 함께 본다. 그중 하나가 같은 이유로 세 번 이어서 실패하면
+# 12시간을 채우지 않고 실패로 끝낸다. 한두 번 실패했다가 돌아온 것은 결과에 넣지 않는다.
+#
+# 보드 예약의 기본 상한이 12시간이라 긴 예약으로 돌린다. 대시보드의 시작 버튼도 같은 길이로 예약한다.
+#   scripts/with_pim_board.sh --for 13h --long-lease true --purpose "12h watch" -- \
+#     python3 pim_check.py --plan long_watch
+# 기준은 이슈 #224 의 제안값이다. 보드에서 아직 돌려 보지 않았다.
+
+name: "Long Watch: 12 Hours"
+description: "12시간 동안 채널별 fps, 재부팅, gstApp 재시작을 지켜보고 메모리를 적는 점검. 보드를 바꾸지 않는다."
+version: 1
+
+cases:
+  regression:
+    - frame_observe_only
+
+execution:
+  stop_on_fail: false
+  case_retry: 0
+  monitor_until_pass: true
+
+case_overrides:
+  monitor:
+    duration_sec: 44100  # 시작을 기다리는 5분과 접속이 끊긴 뒤의 여유를 더한 12시간 15분
+    interval_sec: 60
+  checks:
+    frame_flow:
+      watch_hours: 12
+
+gate:
+  threshold_pass_rate: 1.0
+  allow_known_issue: false
+
+reports:
+  - format: html
+    path: reports/long_watch/{timestamp}.html
+  - format: junit
+    path: reports/long_watch/{timestamp}.xml
+  - format: json
+    path: reports/long_watch/{timestamp}.json
+  - format: markdown_summary
+    path: reports/long_watch/{timestamp}.md

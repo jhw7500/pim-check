@@ -97,6 +97,7 @@ scripts/with_pim_board.sh --for 30m --purpose "manual smoke" -- \
 | CI comprehensive | 3h | `hw-verify-comprehensive.yml` |
 | CI plan | 12h | `hw-verify-plan.yml` |
 | 로컬 `auto_chain.sh` | 24h | `--long-lease true` 필요 |
+| `long_watch` plan | 13h | `--long-lease true` 필요. 대시보드 시작 버튼도 같다 |
 | 로컬 overnight/weekend 자동화 | 정확한 종료 deadline (`--until`) | `--long-lease true` 필요 |
 
 long lease는 만료 31분 전에 정리를 시작한다. 자식 프로세스에는 teardown용 30분을

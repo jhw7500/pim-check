@@ -24,6 +24,7 @@ edgeconf 의 fps·채널 enable 과 대조한다. 세 읽기는 ssh 명령 하�
   path: /run/pim-camera/gstApp.json    # null 이면 skip — 케이스 opt-out (cam_health 와 같은 관례)
   sample_sec: 3
   fps_tolerance_pct: 10
+  watch_hours: 12                      # 기본 없음. 켜면 두 번 읽는 대신 이 시간 동안 이어서 본다 (frame_watch.py)
 """
 from __future__ import annotations
 
@@ -97,12 +98,18 @@ class FrameFlowCheck(BaseCheck):
         cfg = config.get("frame_flow") or {}
         if not cfg.get("enabled") or not cfg.get("path"):
             return {"skipped": True}
+        if cfg.get("watch_hours"):
+            from checks import frame_watch  # 이 모듈을 쓰는 쪽이라 위에서 부르면 서로 물린다
+            return frame_watch.collect(ssh, cfg)
         return {"output": ssh.run(frame_flow_command(cfg["path"], _sample_sec(cfg)))}
 
     def validate(self, data: dict, config: dict) -> tuple[bool, str]:
         if data.get("skipped"):
             return (True, "Skipped (not enabled)")
         cfg = config.get("frame_flow") or {}
+        if cfg.get("watch_hours"):
+            from checks import frame_watch
+            return frame_watch.validate(data, cfg)
         path = cfg.get("path")
         tol_pct = cfg.get("fps_tolerance_pct", DEFAULT_FPS_TOLERANCE_PCT)
         if not _is_number(tol_pct) or tol_pct < 0:
