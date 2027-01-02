@@ -73,5 +73,25 @@ class TestLogCheckValidate(unittest.TestCase):
         self.assertIn("kernel panic", reason)
 
 
+class TestLogCheckUnread(unittest.TestCase):
+    def _judge(self, output):
+        ssh = MagicMock()
+        ssh.run.return_value = output
+        check = LogCheck()
+        return check.validate(check.collect(ssh, CONFIG), CONFIG)
+
+    def test_unread_log_fails(self):
+        passed, reason = self._judge(None)
+        self.assertFalse(passed)
+        self.assertIn("unreadable", reason)
+
+    def test_a_line_that_says_no_entries_does_not_hide_an_error(self):
+        passed, _ = self._judge("ord: No entries in queue\nkernel: Oops: bad access")
+        self.assertFalse(passed)
+
+    def test_empty_log_still_passes(self):
+        self.assertEqual(self._judge("-- No entries --"), (True, "OK"))
+
+
 if __name__ == "__main__":
     unittest.main()

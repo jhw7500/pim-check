@@ -37,7 +37,7 @@ checks:
       on_fail: "SD 없는 상태에서 gstApp 크래시"
 
     - name: "eMMC에 영상 쓰지 않음"
-      command: "find /mnt/sd-cam -name '*.mp4' 2>/dev/null | wc -l | tr -d ' '"
+      command: "find /mnt -xdev -path '/mnt/sd*' \\( -name '*.mp4' -o -name '*.ts' \\) 2>/dev/null | wc -l | tr -d ' '"
       expected: "0"
       on_fail: "SD 없는데 eMMC에 영상 저장됨 — Board #24 위반"
 

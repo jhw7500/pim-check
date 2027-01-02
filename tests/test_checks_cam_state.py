@@ -115,5 +115,35 @@ class TestCamStateCheckValidate(unittest.TestCase):
         self.assertIn("state", reason)
 
 
+class TestCamStateCheckChannelError(unittest.TestCase):
+    """state 가 healthy 이고 streak 이 0 이어도 채널 오류가 서 있으면 실패다."""
+
+    CONFIG = {"cam_state": {"expected_state": "healthy", "max_streak": 0}}
+
+    def _judge(self, **flags):
+        def run(cmd):
+            if "/timestamp" in cmd:
+                return "F;1755850000;1755850001"
+            if cmd.startswith("ls "):
+                return "\n".join(f for ch in flags for f in (f"{ch}_error", f"{ch}_last_ok"))
+            for ch, value in flags.items():
+                if cmd.endswith(f"/{ch}_error"):
+                    return value
+            return "0" if cmd.endswith("/streak") else "healthy"
+
+        ssh = MagicMock()
+        ssh.run.side_effect = run
+        check = CamStateCheck()
+        return check.validate(check.collect(ssh, self.CONFIG), self.CONFIG)
+
+    def test_channel_error_fails(self):
+        self.assertEqual(self._judge(ch0="false", ch1="true", ch2="false"), (False, "ch1_error=true"))
+
+    def test_channel_without_error_still_passes(self):
+        for value in ("false", "0", ""):
+            with self.subTest(value=value):
+                self.assertEqual(self._judge(ch0=value), (True, "OK"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -98,8 +98,6 @@ retry_policy:
   recording: 1
   custom_commands: 1
 
-# 알려진 이슈: FAIL 대신 WARN으로 표시
-known_issues:
-  - check: thermal
-    reason_contains: "Temperature"
-    label: "HW cooling issue (ISSUES.md #4)"
+# 알려진 이슈: FAIL 대신 WARN으로 표시. reason_contains 는 사유의 일부만 맞아도 걸리므로
+# 기준을 크게 넘은 값까지 WARN 이 되지 않게 좁게 적는다.
+known_issues: []
