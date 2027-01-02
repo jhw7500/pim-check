@@ -9,7 +9,7 @@ tests/test_plan_quick_verify.py — quick_verify plan 계약.
   항목(checks.custom.needs_recording_file)을 뺀다.
 - quick_verify 는 reset_mode reboot — 모든 케이스와 캠페인 끝 복원이 reboot 이고
   require_hard_reset strict 게이트는 걸리지 않는다.
-- comprehensive 는 아무것도 바뀌지 않는다.
+- comprehensive 와 nightly 는 케이스 그대로에 frame_flow 만 켠다.
 """
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_DIR = str(PROJECT_ROOT / "profiles")
 COMPREHENSIVE = str(PROJECT_ROOT / "profiles" / "plans" / "comprehensive.yaml")
 QUICK = str(PROJECT_ROOT / "profiles" / "plans" / "quick_verify.yaml")
+NIGHTLY = str(PROJECT_ROOT / "profiles" / "plans" / "nightly.yaml")
 NON_CAMERA = "process_restart_smoke"
 
 # 범주: (항목 이름 패턴, comprehensive 20 카메라 케이스 기준 항목 수)
@@ -216,7 +217,7 @@ def test_case_overrides_must_be_mapping(value, ok):
 
 
 def test_plan_without_case_overrides_loads_empty():
-    assert load_plan(COMPREHENSIVE).case_overrides == {}
+    assert load_plan(str(PROJECT_ROOT / "profiles" / "plans" / "smoke.yaml")).case_overrides == {}
 
 
 # ── quick_verify plan ─────────────────────────────────────────────
@@ -282,15 +283,26 @@ def test_quick_verify_runtime_profiles_drop_finalize_keep_rest_enable_frame_flow
     assert kept_total == 270
 
 
-def test_comprehensive_runtime_profiles_are_unchanged():
-    plan = load_plan(COMPREHENSIVE)
+@pytest.mark.parametrize("plan_path", [COMPREHENSIVE, NIGHTLY])
+def test_full_plans_add_only_frame_flow_to_each_case(plan_path):
+    plan = load_plan(plan_path)
     assert plan.execution["reset_mode"] == "reboot"
-    for case_name in _cases(COMPREHENSIVE):
+    opted_out = set()
+    for case_name in _cases(plan_path):
         case_profile = load_profile(PROFILES_DIR, case=case_name)
         runtime = plan_runtime_profile(plan, case_profile)
+        frame_flow = runtime["checks"]["frame_flow"]
+        assert frame_flow["enabled"] is True, case_name
+        if frame_flow["path"] is None:
+            opted_out.add(case_name)
+        else:
+            assert frame_flow["path"] == "/run/pim-camera/gstApp.json", case_name
+        # frame_flow.enabled 말고는 케이스 그대로다
+        frame_flow["enabled"] = case_profile["checks"]["frame_flow"]["enabled"]
         assert runtime == case_profile, case_name
-        assert runtime["checks"]["frame_flow"]["enabled"] is False
-        assert readiness_kwargs(runtime)["ready_recording_paths"] == RECORDING_DIRS
+    # gstApp 을 pkill 하는 주입 케이스만 빠진다
+    assert opted_out == {NON_CAMERA}
+    assert readiness_kwargs(runtime)["ready_recording_paths"] == RECORDING_DIRS
 
 
 # ── reset_mode: quick_verify·comprehensive 모두 reboot ────────────
@@ -420,7 +432,7 @@ def _profiles_seen_by_execute_plan(plan_path):
 
     ssh = MagicMock()
     ssh.check_connectivity.return_value = True
-    with patch("plan._run_single_case", side_effect=fake_run):
+    with patch("plan._run_single_case", side_effect=fake_run), patch("plan.time.sleep"):
         execute_plan(load_plan(plan_path), PROFILES_DIR,
                      ssh_factory=lambda h, u, p: ssh, setup_factory=None,
                      engine_factory=MagicMock())
@@ -437,11 +449,12 @@ def test_execute_plan_applies_quick_verify_profile():
     assert prof["checks"]["frame_flow"]["enabled"] is True
 
 
-def test_execute_plan_leaves_comprehensive_profile_alone():
-    seen = _profiles_seen_by_execute_plan(COMPREHENSIVE)
+@pytest.mark.parametrize("plan_path", [COMPREHENSIVE, NIGHTLY])
+def test_execute_plan_keeps_full_plan_items_and_enables_frame_flow(plan_path):
+    seen = _profiles_seen_by_execute_plan(plan_path)
     prof = seen["multi_4ch_fhd"]
     assert prof["checks"]["custom_commands"] == _items("multi_4ch_fhd")
-    assert prof["checks"]["frame_flow"]["enabled"] is False
+    assert prof["checks"]["frame_flow"]["enabled"] is True
 
 
 def test_viewer_checklist_matches_quick_verify_profile(tmp_path, monkeypatch):

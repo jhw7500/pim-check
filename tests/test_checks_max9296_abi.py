@@ -6,10 +6,14 @@ fixture 는 2026-08-21 보드(192.168.214.4, 드라이버 2.5) 실측 출력을 
 from __future__ import annotations
 
 import json
+import os
+import pathlib
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 
-from checks.max9296_abi import Max9296AbiCheck, _parse_prepare_line
+from checks.max9296_abi import INSTALLED_BUILD_COMMAND, Max9296AbiCheck, _parse_prepare_line
 
 # 보드 실측: idle 상태 prepare 상태라인.
 PREPARE_IDLE = (
@@ -40,6 +44,10 @@ HEALTH_OK = json.dumps({
 
 MODINFO_25 = "version:        2.5"
 
+INSTALLED = ("pim-mp=1.0.0.20\n"
+             "max9296=3FF0C784501950EB98B4452\n"
+             "imx8_isi_ext=292F8FB2E488D34CFD05092")
+
 CONFIG = {
     "max9296_abi": {
         "expected_version": "2.5",
@@ -55,6 +63,8 @@ def _ssh_ok():
     def side_effect(cmd):
         if cmd.startswith("modinfo"):
             return MODINFO_25
+        if cmd == INSTALLED_BUILD_COMMAND:
+            return INSTALLED
         if cmd.endswith("/prepare 2>/dev/null"):
             return PREPARE_IDLE
         if cmd.endswith("/health_raw 2>/dev/null"):
@@ -79,6 +89,7 @@ class TestMax9296AbiCollect(unittest.TestCase):
         check = Max9296AbiCheck()
         data = check.collect(_ssh_ok(), CONFIG)
         self.assertEqual(data["version_raw"], MODINFO_25)
+        self.assertEqual(data["installed_raw"], INSTALLED)
         self.assertEqual(set(data["nodes"].keys()), {"1", "2"})
         self.assertEqual(data["nodes"]["1"]["prepare"], PREPARE_IDLE)
 
@@ -108,6 +119,26 @@ class TestMax9296AbiValidate(unittest.TestCase):
     def test_pass_on_board_fixture(self):
         passed, reason = self.check.validate(self._data(), CONFIG)
         self.assertTrue(passed, reason)
+
+    def test_pass_reason_names_the_installed_build(self):
+        data = self._data(installed_raw=INSTALLED)
+        self.assertEqual(
+            self.check.validate(data, CONFIG),
+            (True, "OK (pim-mp 1.0.0.20, max9296 srcversion 3FF0C784501950EB98B4452, "
+                   "imx8_isi_ext srcversion 292F8FB2E488D34CFD05092)"))
+
+    def test_unreadable_installed_build_does_not_change_the_verdict(self):
+        unknown = ("OK (pim-mp unknown, max9296 srcversion unknown, "
+                   "imx8_isi_ext srcversion unknown)")
+        for raw in (None, "", "pim-mp=\nmax9296=\nimx8_isi_ext="):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    self.check.validate(self._data(installed_raw=raw), CONFIG), (True, unknown))
+
+    def test_installed_build_does_not_hide_a_failure(self):
+        data = self._data(installed_raw=INSTALLED, version_raw="version:        2.4")
+        self.assertEqual(self.check.validate(data, CONFIG),
+                         (False, "driver version '2.4' (expected '2.5')"))
 
     def test_skipped_passes(self):
         passed, reason = self.check.validate({"skipped": True}, CONFIG)
@@ -248,6 +279,36 @@ class TestMax9296AbiValidate(unittest.TestCase):
         data["nodes"]["2"]["health_raw"] = json.dumps(health)
         passed, reason = self.check.validate(data, CONFIG)
         self.assertTrue(passed, reason)
+
+
+class TestInstalledBuildCommand(unittest.TestCase):
+    """보드 셸 명령을 가짜 dpkg-query 와 /sys/module 로 실제로 돌린다."""
+
+    def _run(self, *, package, modules):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "bin").mkdir()
+            tool = root / "bin" / "dpkg-query"
+            tool.write_text("#!/bin/sh\n" + (f"printf '%s' '{package}'\n" if package
+                                             else "echo 'no packages found' >&2; exit 1\n"))
+            tool.chmod(0o755)
+            for name, srcversion in modules.items():
+                (root / "module" / name).mkdir(parents=True)
+                (root / "module" / name / "srcversion").write_text(srcversion + "\n")
+            return subprocess.run(
+                ["sh", "-c", INSTALLED_BUILD_COMMAND.replace("/sys/module", str(root / "module"))],
+                env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}"},
+                capture_output=True, text=True, timeout=10)
+
+    def test_reads_package_and_loaded_modules(self):
+        r = self._run(package="1.0.0.20", modules={
+            "max9296": "3FF0C784501950EB98B4452", "imx8_isi_ext": "292F8FB2E488D34CFD05092"})
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, INSTALLED))
+
+    def test_exits_zero_and_keeps_lines_when_nothing_is_installed(self):
+        # exit != 0 이면 ssh.run 이 None 을 돌려줘 읽은 값까지 사라진다
+        r = self._run(package=None, modules={})
+        self.assertEqual((r.returncode, r.stdout), (0, "pim-mp=\nmax9296=\nimx8_isi_ext=\n"))
 
 
 if __name__ == "__main__":

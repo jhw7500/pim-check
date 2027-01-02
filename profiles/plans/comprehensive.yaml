@@ -75,6 +75,14 @@ execution:
   monitor_full_cases:
     - fhd_4ch
 
+# 모든 케이스 runtime profile 에 deep-merge. 녹화 파일은 빠진 프레임을 앞 프레임으로 채워
+# 프레임 수가 정상으로 보이므로(jhw7500/imx-isi#3), 인코더에 들어간 프레임 수를 따로 본다.
+# process_restart_smoke 는 케이스 yaml 의 frame_flow.path: null 로 빠진다.
+case_overrides:
+  checks:
+    frame_flow:
+      enabled: true
+
 gate:
   threshold_pass_rate: 1.0      # release gate는 100% 요구
   allow_known_issue: true

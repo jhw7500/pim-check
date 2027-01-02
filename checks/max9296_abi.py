@@ -16,6 +16,10 @@ checks/max9296_abi.py - max9296 드라이버 버전 + sysfs ABI(prepare/health_r
     enable 된 채널이 있을 때만 단언한다 — 전채널 off(0ch) 구성에서 드라이버가
     deserializer 를 저전력으로 내릴 가능성을 배제 못 해 구조 단언만 남긴다.
 
+통과 사유에는 설치된 pim-mp 버전과 적재된 드라이버의 srcversion 을 적는다. 드라이버를 바꿔도
+modinfo version 은 그대로일 수 있어(2.12) 보고서에서 어느 빌드를 시험했는지 가리려는 기록이며,
+판정에는 쓰지 않는다. 읽지 못한 값은 unknown 이다(모듈이 적재되지 않은 경우 포함).
+
 카메라 스트리밍 여부와 무관하게 항상 유효하다 — 드라이버는 비카메라 케이스에서도
 로드되어 있고, health_raw/prepare 는 idle 에서도 읽힌다 (보드 실측).
 gstApp 을 강제 kill 하는 주입 케이스(fault_gstapp_crash, process_restart_smoke)는
@@ -36,6 +40,26 @@ from checks.base_check import BaseCheck
 
 # prepare 상태라인에서 반드시 존재·검증할 필드.
 _PREPARE_REQUIRED_KEYS = ("state", "errno", "worker_errno")
+
+# "이름=값" 세 줄. 값을 못 읽어도 줄을 남기고 exit 0 을 지킨다 (exit≠0 이면 ssh.run 이 None).
+INSTALLED_BUILD_COMMAND = (
+    "echo \"pim-mp=$(dpkg-query -W -f='${Version}' pim-mp 2>/dev/null)\"; "
+    "for m in max9296 imx8_isi_ext; do "
+    "echo \"$m=$(cat /sys/module/$m/srcversion 2>/dev/null)\"; done"
+)
+
+
+def _installed_build(raw) -> str:
+    """INSTALLED_BUILD_COMMAND 출력을 보고서용 한 줄로. 못 읽은 값은 unknown."""
+    values = {}
+    for line in raw.splitlines() if isinstance(raw, str) else []:
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return ", ".join(f"{label} {values.get(key) or 'unknown'}" for key, label in (
+        ("pim-mp", "pim-mp"),
+        ("max9296", "max9296 srcversion"),
+        ("imx8_isi_ext", "imx8_isi_ext srcversion"),
+    ))
 
 
 def _parse_prepare_line(text: str) -> dict[str, str]:
@@ -85,7 +109,8 @@ class Max9296AbiCheck(BaseCheck):
                 "prepare": ssh.run(f"cat {base}/prepare 2>/dev/null"),
                 "health_raw": ssh.run(f"cat {base}/health_raw 2>/dev/null"),
             }
-        return {"version_raw": version_raw, "nodes": nodes}
+        return {"version_raw": version_raw, "nodes": nodes,
+                "installed_raw": ssh.run(INSTALLED_BUILD_COMMAND)}
 
     def validate(self, data: dict, config: dict) -> tuple[bool, str]:
         if data.get("skipped"):
@@ -191,4 +216,4 @@ class Max9296AbiCheck(BaseCheck):
 
         if issues:
             return (False, "; ".join(issues))
-        return (True, "OK")
+        return (True, f"OK ({_installed_build(data.get('installed_raw'))})")
