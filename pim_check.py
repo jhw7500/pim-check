@@ -207,7 +207,7 @@ def _run_plan(args) -> int:
     from plan import (
         MixedTargetError, RecoveryUnverifiedError, load_plan, execute_plan,
         load_baseline, evaluate_gate, render_reports, plan_runtime_profile,
-        has_unverified_recovery,
+        has_unverified_recovery, earlier_failure_lines,
     )
     from setup import SetupManager
     from engine import Engine
@@ -396,6 +396,8 @@ def _run_plan(args) -> int:
         err_str = f" — {execution.error}" if execution.error else ""
         print(f"  [{idx}/{total}] {mark} [{execution.section}] {case_name} "
               f"({execution.duration_sec}s){retry_str}{err_str}")
+        for line in earlier_failure_lines(execution):
+            print(f"      {line}")
 
     try:
         if sess is not None:

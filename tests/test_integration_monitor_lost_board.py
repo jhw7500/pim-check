@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from engine import Engine
-from plan import _run_single_case
+from plan import DEFAULT_EXECUTION, DEFAULT_GATE, Plan, _run_single_case, execute_plan
 from verify_retry import run_verify_with_retry
 
 BOOT_A = "11111111-1111-4111-8111-111111111111"
@@ -164,6 +164,65 @@ def test_verify_retry_does_not_erase_the_reboot():
         results, collected, _total = run_verify_with_retry(engine, ssh, DURATION)
     assert collected == 1  # 재시도가 실제로 돌았다
     assert [r["name"] for r in results if not r["passed"]] == ["board_connection"]
+
+
+def _retried_case(tmp_path, verdict=lambda t: (True, "OK"), duration=DURATION, **board):
+    """case_retry 2 인 plan 으로 케이스 하나를 돌린다. 시도가 이어지는 동안 보드와 시계는 하나다."""
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "base.yaml").write_text(
+        "target: {host: 192.0.2.1, user: u, password: p}\n"
+        f"monitor: {{duration_sec: {duration}, interval_sec: 5}}\nchecks: {{}}\n")
+    (tmp_path / "cases" / "case_a.yaml").write_text("{}\n")
+    clock = _Clock()
+    ssh = _Board(clock, **board)
+    ssh.close = lambda: None
+
+    def factory(ssh_, profile):
+        engine = Engine(ssh_, profile)
+        engine.checks = [_Check(verdict, clock)]
+        return engine
+
+    plan = Plan(
+        name="retry", description="", version=1, cases={"regression": ["case_a"]},
+        execution={**DEFAULT_EXECUTION, "case_retry": 2, "retry_wait_sec": 90},
+        gate=dict(DEFAULT_GATE), reports=[])
+    with patch("engine.time", clock), patch("verify_retry.time", clock), \
+            patch("plan.time.sleep", clock.sleep), contextlib.redirect_stdout(io.StringIO()):
+        [execution] = execute_plan(plan, str(tmp_path), lambda *_a: ssh, engine_factory=factory)
+    return execution
+
+
+@pytest.mark.parametrize("board, reason", [
+    ({"down": lambda t: 60 < t < 200, "reboot_at": 60}, "BOARD_REBOOTED"),
+    ({"down": lambda t: 30 <= t < 700}, "BOARD_LOST"),
+    ({"down": SHORT_DROPS[0], "boot_readable": lambda t: t < 60 or t > 400}, "BOARD_REBOOT_UNKNOWN"),
+])
+def test_case_retry_does_not_erase_a_lost_board(tmp_path, board, reason):
+    """다시 돌리면 통과할 보드라도, 지켜보는 중 꺼졌거나 재부팅했으면 그 시도로 끝난다."""
+    execution = _retried_case(tmp_path, **board)
+    assert not execution.passed
+    assert execution.retries_used == 0
+    [failed] = [r for r in execution.results if not r["passed"]]
+    assert failed["name"] == "board_connection" and reason in failed["reason"]
+    assert execution.earlier_failures == []
+
+
+def test_other_failures_are_retried_and_keep_their_reason(tmp_path):
+    """다른 실패는 지금처럼 다시 돌리고, 통과해도 앞 시도마다 실패 이유를 한 줄씩 남긴다."""
+    execution = _retried_case(
+        tmp_path, verdict=lambda t: (t > 750, "OK" if t > 750 else "bad value"))
+    assert execution.passed
+    assert execution.retries_used == 2
+    assert execution.earlier_failures == ["process: bad value"] * 2
+
+
+def test_window_without_a_sample_is_retried(tmp_path):
+    """보드는 그대로인데 표본만 못 모은 것은 보드가 꺼진 것이 아니므로 다시 돌린다."""
+    answers = iter([False, True, True])
+    execution = _retried_case(tmp_path, duration=5, down=lambda _t: next(answers, False))
+    assert execution.passed
+    assert execution.retries_used == 1
+    assert ["NO_SAMPLES" in text for text in execution.earlier_failures] == [True]
 
 
 @pytest.mark.parametrize("board", [

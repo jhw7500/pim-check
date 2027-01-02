@@ -16,6 +16,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import escape
 from typing import Any, Callable
 
 import yaml
@@ -559,6 +560,21 @@ class CaseExecution:
     retries_used: int               # plan.execution.case_retry 사용 횟수
     error: str | None = None        # NO_SSH / SETUP_TIMEOUT / EXCEPTION 등
     duration_sec: float = 0.0
+    earlier_failures: list[str] = field(default_factory=list)  # 재시도로 이어진 시도마다 실패 이유
+
+
+def _failed_checks(results: list) -> list[str]:
+    """known_issue 를 뺀 실패 항목을 '이름: 이유' 로 돌려준다."""
+    return [f"{r.get('name')}: {r.get('reason', '')}" for r in results
+            if isinstance(r, dict) and not r.get("passed") and "known_issue" not in r]
+
+
+def _board_went_down(results: list) -> bool:
+    """지켜보는 중 보드가 꺼졌거나 재부팅했다는 engine 의 실패 항목이 있으면 True.
+
+    재부팅했는지 확인하지 못한 경우도 넣는다. 표본만 없었던 NO_SAMPLES 는 넣지 않는다.
+    """
+    return any(text.startswith("board_connection: BOARD_") for text in _failed_checks(results))
 
 
 def _run_single_case(ssh, profile: dict, case_name: str,
@@ -650,7 +666,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
       2. resolve_runtime_profile(profile, None, cli_args) — CLI override 적용
       3. ssh_factory(host, user, password) — 새 SshClient
       4. _run_single_case (setup + engine + known_issue)
-      5. plan.execution.case_retry까지 재시도
+      5. plan.execution.case_retry까지 재시도 (지켜보는 중 보드가 꺼지거나 재부팅했으면 안 함)
       6. plan.execution.stop_on_fail 평가
       7. plan.execution.wait_between_cases sleep
 
@@ -789,6 +805,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
             passed = False
             error: str | None = None
             retries_used = 0
+            earlier_failures: list[str] = []
             # Explicit single-shot fault cases must not repeat destructive
             # injection because smoke/quick_verify has case_retry=1.
             # Retries are still available to ordinary camera cases.
@@ -878,9 +895,12 @@ def execute_plan(plan: Plan, profiles_dir: str,
                     print("[plan recovery] ERROR: recovery outcome unverified; "
                           "stop retries and defer all cleanup")
                     break
-                if passed:
+                # 다시 돌려 통과해도 보드가 꺼졌던 일은 없어지지 않는다.
+                if passed or _board_went_down(results):
                     break
                 if attempt < max_retry:
+                    earlier_failures.append(
+                        "; ".join(([error] if error else []) + _failed_checks(results)))
                     wait = plan.execution["retry_wait_sec"]
                     if wait > 0:
                         time.sleep(wait)
@@ -890,6 +910,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
                 results=results, passed=passed, retries_used=retries_used,
                 error=error,
                 duration_sec=round(time.monotonic() - t0, 2),
+                earlier_failures=earlier_failures,
             )
             executions.append(execution)
 
@@ -1177,6 +1198,11 @@ def evaluate_gate(plan: Plan,
 
 # ── Reports Rendering (Phase 3) ───────────────────────────────────
 
+def earlier_failure_lines(exe: CaseExecution) -> list[str]:
+    """재시도 전 시도마다 'N차 실패: 이유' 한 줄."""
+    return [f"{n}차 실패: {text}" for n, text in enumerate(exe.earlier_failures, 1)]
+
+
 def _execution_to_dict(exe: CaseExecution) -> dict:
     return {
         "section": exe.section,
@@ -1186,6 +1212,8 @@ def _execution_to_dict(exe: CaseExecution) -> dict:
         "duration_sec": exe.duration_sec,
         "error": exe.error,
         "results": exe.results,
+        # 재시도하지 않은 케이스의 형식은 그대로 둔다.
+        **({"earlier_failures": exe.earlier_failures} if exe.earlier_failures else {}),
     }
 
 
@@ -1239,13 +1267,10 @@ def _render_junit(plan: Plan, executions: list[CaseExecution],
         })
         if not exe.passed:
             failure_msg = exe.error or "case FAIL"
-            failed_checks = [
-                f"{r.get('name')}: {r.get('reason', '')}"
-                for r in exe.results
-                if isinstance(r, dict) and not r.get("passed") and "known_issue" not in r
-            ]
             failure = ET.SubElement(tc, "failure", {"message": failure_msg})
-            failure.text = "\n".join(failed_checks) or failure_msg
+            failure.text = "\n".join(_failed_checks(exe.results)) or failure_msg
+        if exe.earlier_failures:
+            ET.SubElement(tc, "system-out").text = "\n".join(earlier_failure_lines(exe))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tree = ET.ElementTree(suite)
     tree.write(path, encoding="utf-8", xml_declaration=True)
@@ -1260,10 +1285,11 @@ def _render_html(plan: Plan, executions: list[CaseExecution],
         cls = "pass" if exe.passed else "fail"
         err_str = f" ({exe.error})" if exe.error else ""
         retry_str = f" retry={exe.retries_used}" if exe.retries_used > 0 else ""
+        earlier_str = "".join(f"<br>{escape(line)}" for line in earlier_failure_lines(exe))
         rows.append(
             f"<tr class='{cls}'><td>{exe.section}</td>"
             f"<td>{exe.case_name}</td>"
-            f"<td>{'PASS' if exe.passed else 'FAIL'}{err_str}</td>"
+            f"<td>{'PASS' if exe.passed else 'FAIL'}{err_str}{earlier_str}</td>"
             f"<td>{exe.duration_sec}s{retry_str}</td></tr>"
         )
 
@@ -1371,6 +1397,15 @@ def _render_markdown_summary(plan: Plan, executions: list[CaseExecution],
                 lines.append(f"  - `{r.get('name')}`: {reason}")
             if len(fail_checks) > 5:
                 lines.append(f"  - ... +{len(fail_checks) - 5}건 추가 (json/html 리포트 참고)")
+        lines.append("")
+
+    # 재시도한 케이스 — 통과했어도 앞 시도의 실패 이유를 보인다
+    retried = [e for e in executions if e.earlier_failures]
+    if retried:
+        lines.append(f"## Retried Cases ({len(retried)})")
+        for e in retried:
+            lines.append(f"- `{e.case_name}` [{e.section}]: {'PASS' if e.passed else 'FAIL'}")
+            lines.extend(f"  - {line[:200]}" for line in earlier_failure_lines(e))
         lines.append("")
 
     if not failed_list and not gate.known_warns:

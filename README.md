@@ -397,7 +397,7 @@ cases:
   delta:      [feature_*]                  # 이번 릴리스 특화 (regression과 차집합)
 execution:
   stop_on_fail: false
-  case_retry: 2                            # 실패 시 재시도
+  case_retry: 2                            # 실패 시 재시도 (앞 시도의 실패 이유는 보고서에 남음)
   reboot_wait_sec: 300
 gate:
   threshold_pass_rate: 1.0

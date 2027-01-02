@@ -26,6 +26,7 @@ class _Exec:
         self.error = error
         self.retries_used = 0
         self.duration_sec = duration_sec
+        self.earlier_failures: list = []
 
 
 class _Gate:
@@ -297,3 +298,30 @@ def test_run_plan_mixed_target_rejection_reaches_event_stream(tmp_path, monkeypa
     assert fail["check"] == "plan"
     assert "혼합 타겟" in fail["reason"]
     assert kinds[-1] == "run_end", "스트림이 닫히지 않았다"
+
+
+def test_console_shows_the_reasons_before_a_retry(tmp_path, monkeypatch, capsys):
+    """보고서는 plan 이 끝나야 쓰이므로, 중간에 멈춰도 남도록 콘솔에도 앞 시도의 실패 이유를 찍는다."""
+    monkeypatch.setattr(run_stream, "default_events_dir", lambda: str(tmp_path / "events"))
+    fake_plan = types.SimpleNamespace(
+        name="smoke", description="d",
+        execution={"stop_on_fail": False, "case_retry": 1}, gate={})
+    monkeypatch.setattr(plan_mod, "load_plan", lambda path: fake_plan)
+    monkeypatch.setattr(plan_mod, "load_baseline", lambda ref, root: (None, None))
+    monkeypatch.setattr(plan_mod, "evaluate_gate", lambda *a, **k: _Gate())
+    monkeypatch.setattr(plan_mod, "render_reports", lambda *a, **k: [])
+    monkeypatch.setattr(plan_mod, "resolve_cases",
+                        lambda plan, profiles_dir: [("regression", "c1")])
+
+    def fake_execute_plan(*_args, progress, **_kwargs):
+        ex = _Exec("regression", "c1", True, [{"name": "cpu", "passed": True, "reason": "OK"}])
+        ex.retries_used, ex.earlier_failures = 1, ["NO_SSH"]
+        progress(1, 1, "c1", ex)
+        return [ex]
+
+    monkeypatch.setattr(plan_mod, "execute_plan", fake_execute_plan)
+    pim_check._run_plan(argparse.Namespace(
+        plan="smoke", host="192.168.0.5", user=None, password=None,
+        duration=None, quiet=False, until_pass=False))
+    out = capsys.readouterr().out
+    assert "c1 (1.0s) (retries=1)\n      1차 실패: NO_SSH\n" in out

@@ -47,6 +47,48 @@ def _gate(verdict: str = "PASS", pass_rate: float = 1.0,
     )
 
 
+class TestEarlierFailures(unittest.TestCase):
+    """재시도한 케이스는 앞 시도의 실패 이유가 네 가지 보고서에 모두 남는다."""
+
+    FORMATS = ("json", "junit", "html", "markdown_summary")
+
+    def _render(self, execution: CaseExecution) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = render_reports(
+                _plan([{"format": f, "path": f"out/{f}"} for f in self.FORMATS]),
+                [execution], _gate(), host="x", base_path=tmp, timestamp="20260430_120000")
+            text = {}
+            for path in paths:
+                with open(path, encoding="utf-8") as f:
+                    text[os.path.basename(path)] = f.read()
+        return text
+
+    def test_reasons_are_kept_whether_or_not_the_retry_passed(self):
+        for passed in (True, False):
+            with self.subTest(passed=passed):
+                execution = _exe("a", passed)
+                execution.retries_used = 2
+                execution.earlier_failures = ["NO_SSH", "bps: 4731 < 8192"]
+                text = self._render(execution)
+                self.assertEqual(json.loads(text["json"])["executions"][0]["earlier_failures"],
+                                 ["NO_SSH", "bps: 4731 < 8192"])
+                testcase = ET.fromstring(text["junit"]).find("testcase")
+                self.assertEqual(testcase.findtext("system-out"),
+                                 "1차 실패: NO_SSH\n2차 실패: bps: 4731 < 8192")
+                self.assertEqual(testcase.find("failure") is None, passed)
+                self.assertIn("2차 실패: bps: 4731 &lt; 8192", text["html"])
+                self.assertIn("## Retried Cases (1)", text["markdown_summary"])
+                self.assertIn("2차 실패: bps: 4731 < 8192", text["markdown_summary"])
+
+    def test_reports_do_not_change_without_a_retry(self):
+        text = self._render(_exe("a", True))
+        self.assertNotIn("earlier_failures", text["json"])
+        self.assertNotIn("system-out", text["junit"])
+        for name in ("html", "markdown_summary"):
+            self.assertNotIn("차 실패", text[name])
+            self.assertNotIn("Retried Cases", text[name])
+
+
 class TestRenderReports(unittest.TestCase):
 
     def setUp(self):
