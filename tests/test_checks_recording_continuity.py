@@ -51,7 +51,10 @@ class Board:
             return (f"N={self.now:%Y%m%d%H%M%S}\nU={int((self.now - self.boot).total_seconds())}\n"
                     f"E={json.dumps([self.recording_min, *self.enabled])}\n")
         if command.startswith("find "):
-            return "".join(f"F={path}\n" for path, _ch, _at in self.files())
+            # 수정 시각은 녹화가 끝난 시각이다
+            since = self.now - timedelta(minutes=int(re.search(r"-mmin -(\d+) ", command)[1]) + self.recording_min)
+            return "".join(f"F={path}\n" for path, _ch, _at in self.files()
+                           if datetime.strptime(path[-23:-8], "%Y%m%d_%H%M%S") > since)
         if command.startswith("for f in "):
             known = {path: self.duration.get((ch, at), 60.0 * self.recording_min) for path, ch, at in self.files()}
             return "".join(f"{p}\t{'' if known[p] is None else known[p]}\n"
@@ -242,7 +245,7 @@ def test_commands_collect_from_a_real_shell(tmp_path):
     (tmp_path / "bin/ffprobe").chmod(0o755)
 
     found = [line[2:].replace(str(tmp_path), "") for line in
-             _shell(rc.files_command(rc.DEFAULTS, 1), tmp_path).splitlines()]
+             _shell(rc.files_command(33), tmp_path).splitlines()]
     assert found.index("/dev/shm/recordings/V_20270102_143000-ch0.mp4") \
         < found.index("/mnt/sd_cam/V_20270102_143000-ch0.mp4")
     assert sorted(f for f in found if not f.endswith(".part")) == [
@@ -275,11 +278,11 @@ def test_state_comes_from_the_settings_file(conf, expected, tmp_path):
 
 
 def test_commands_work_without_any_folder(tmp_path):
-    assert _shell(rc.files_command(rc.DEFAULTS, 1), tmp_path) == ""
+    assert _shell(rc.files_command(33), tmp_path) == ""
 
 
 def test_commands_only_read_the_board():
-    for command in (rc.state_command(), rc.files_command(rc.DEFAULTS, 1), rc.probe_command(["/a b.mp4"])):
+    for command in (rc.state_command(), rc.files_command(33), rc.probe_command(["/a b.mp4"])):
         assert not writes(command), command
 
 
@@ -335,14 +338,56 @@ def test_plan_cannot_fill_the_window_of_a_new_board_with_long_files(recording_mi
     assert passed or is_stabilization_reason(result["reason"])
 
 
-@pytest.mark.parametrize("at, passed", [("14:07", True), ("14:08", True), ("14:09", False)])
-def test_gap_in_the_first_two_minutes_can_leave_the_window(at, passed, run_plan):
-    """처음 읽은 구간은 14:07 부터다. 밀려나 통과하면 결과에 적힌 구간은 그 분 뒤에서 시작한다."""
+EVERY_OTHER = [f"14:{m:02d}" for m in range(7, 37, 2)]
+
+
+@pytest.mark.parametrize("gaps, shown", [
+    ([(2, "14:07")], "ch2 no recording for 1 min: 14:07"),
+    ([(2, "14:07"), (3, "14:09")], "ch2 no recording for 1 min: 14:07; ch3 no recording for 1 min: 14:09"),
+    ([(2, at) for at in EVERY_OTHER],
+     "ch2 no recording for 15 min: 14:07, 14:09, 14:11, 14:13, 14:15 and 10 more"),
+])
+def test_gap_seen_once_stays_until_the_end(gaps, shown, run_plan):
+    """처음 읽은 구간은 14:07 부터다. 다시 읽는 동안 앞의 빈 분이 밀려나 통과하면 안 된다."""
     board = Board()
-    board.missing.add((2, at))
-    result, _minutes = run_plan(board)
-    assert result["passed"] is passed
-    assert not passed or f"{at} " < result["reason"].split("(")[1]
+    board.missing.update(gaps)
+    result, minutes = run_plan(board)
+    assert (result["passed"], result["reason"], minutes) == (False, shown, 2)
+
+
+@pytest.mark.parametrize("length", [None, 30.0])
+def test_bad_file_seen_once_stays_until_the_end(length, run_plan):
+    board = Board()
+    board.duration.update({(1, at): length for at in ("14:07", "14:09")})
+    result, minutes = run_plan(board)
+    assert not result["passed"] and "14:07" in result["reason"] and minutes == 2
+
+
+def test_gap_that_was_only_misread_passes(run_plan):
+    """한 번 목록을 못 읽은 것이면 다음에 같은 구간을 다시 읽어 통과한다."""
+    class Hiccup(Board):
+        def run(self, command, *args, **kwargs):
+            failed = command.startswith("find ") and not any(c.startswith("find ") for c in self.commands)
+            output = super().run(command, *args, **kwargs)
+            return None if failed else output
+
+    result, minutes = run_plan(Hiccup())
+    assert result["passed"] and minutes == 1
+    assert result["reason"].startswith("OK (14:07~14:37, ch0 31 files, ")
+
+
+def test_clock_set_years_ahead_does_not_grow_the_window_forever():
+    """시계를 맞추기 전에 처음 읽었다. 그 전의 파일은 옛 이름이라 빠진 것으로 나온다."""
+    board = Board(now=datetime(2024, 1, 1, 0, 40, 20), channels=(0,))
+    assert judge(board)[0]
+    board.now, board.boot, board.files = NOW, NOW - timedelta(minutes=600), lambda: []
+    passed, reason = judge(board)
+    assert (passed, reason) == (False, "ch0 no recording for 150 min: 12:07~14:36")
+
+
+def test_every_connection_chooses_its_own_window():
+    judge(Board())
+    assert judge(Board(now=NOW + timedelta(hours=1)))[1].startswith("OK (15:07~15:36, ")
 
 
 def test_plan_waits_until_the_window_is_full(run_plan):

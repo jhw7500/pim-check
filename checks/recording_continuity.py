@@ -9,6 +9,9 @@ RecordingCheck 가 checks.recording.continuity 설정이 있을 때만 쓴다. �
   - 다 쓴 파일만 최종 폴더(/mnt/sd_cam, SD 를 못 쓰면 /dev/shm/recordings)로 옮긴다. ord 는 파일이
     많아지면 오래된 시간대를 /mnt/sd_cam/recycle/<YYYYMMDD_HH>/ 로 옮긴다.
 
+구간의 시작은 처음 읽을 때 정하고 그 접속이 끝날 때까지 뒤로 밀지 않는다. 다시 읽는 동안 구간을
+밀면 앞에서 본 빈 분이 구간을 벗어나 통과한다.
+
 보드 시계가 도중에 바뀌면(NTP 첫 동기화 등) 이름이 건너뛰어 빠진 것으로 보인다.
 
 설정 (checks.recording.continuity, 기본 없음 = 끔):
@@ -23,6 +26,7 @@ import json
 import re
 import shlex
 from datetime import datetime, timedelta
+from weakref import WeakKeyDictionary
 
 from checks.frame_flow import CHANNEL_ENABLE_KEYS, EDGECONF_PATH
 
@@ -32,7 +36,11 @@ MINUTE = timedelta(minutes=1)
 # (폴더, 깊이). 같은 이름이 여러 곳에 있으면 뒤의 것을 쓴다.
 FOLDERS = (("/mnt/sd_cam/recycle", 2), ("/dev/shm/recordings", 1), ("/mnt/sd_cam", 1))
 _NAME = re.compile(r"_(\d{8}_\d{4})\d\d-(ch[0-3])\.(?:mp4|ts)$")
-_SHOWN = 5  # 사유 한 줄에 적을 파일 수
+_SHOWN = 5  # 사유 한 줄에 적을 파일·빈 구간 수
+# 접속마다 처음 정한 구간의 시작. 플랜은 케이스마다 새로 접속한다.
+_first_start: WeakKeyDictionary = WeakKeyDictionary()
+# 구간은 이만큼까지만 길어진다. 시계가 몇 년 앞으로 바뀌어도 읽는 양이 끝없이 늘지 않는다.
+_MAX_GROWTH = timedelta(hours=2)
 
 
 def settings(config: dict) -> dict | None:
@@ -48,15 +56,14 @@ def state_command() -> str:
             f"printf 'E='; jq -c '[{keys}]' {EDGECONF_PATH} 2>/dev/null | tr -d '\\n'; echo")
 
 
-def files_command(cfg: dict, recording_min: int) -> str:
-    """구간에 걸릴 수 있는 녹화 파일(F). 폴더가 없어도 exit 0 이다.
+def files_command(back_min: int) -> str:
+    """최근 back_min 분의 구간에 걸릴 수 있는 녹화 파일(F). 폴더가 없어도 exit 0 이다.
 
     수정 시각으로 미리 줄인다. 녹화가 끝난 시각이거나 최종 폴더에 복사된 시각이라 끝난 시각보다
     이르지 않다. 여유 5분을 더 둔다.
     """
-    since = cfg["window_min"] + recording_min + cfg["settle_sec"] // 60 + 5
     return "".join(
-        f"find {folder} 2>/dev/null -mindepth {depth} -maxdepth {depth} -type f -mmin -{since} "
+        f"find {folder} 2>/dev/null -mindepth {depth} -maxdepth {depth} -type f -mmin -{back_min + 5} "
         "-name '*-ch[0-3].*' -printf 'F=%p\\n'; "
         for folder, depth in FOLDERS) + "true"
 
@@ -69,7 +76,8 @@ def probe_command(paths: list[str]) -> str:
 
 
 def _parse(output: str) -> dict:
-    data: dict = {"now": None, "uptime_sec": None, "recording_min": None, "channels": None, "files": {}}
+    data: dict = {"now": None, "uptime_sec": None, "recording_min": None, "channels": None, "start": None,
+                  "files": {}}
     for line in output.splitlines():
         key, _, value = line.partition("=")
         if key == "N" and re.fullmatch(r"\d{14}", value):
@@ -89,23 +97,28 @@ def _parse(output: str) -> dict:
     return data
 
 
+def _time(stamp: str) -> datetime:
+    return datetime.strptime(stamp, "%Y%m%d%H%M%S")
+
+
 def _steady(data: dict, cfg: dict) -> datetime:
     """부팅 뒤 녹화가 자리 잡은 것으로 보는 첫 분."""
-    boot = datetime.strptime(data["now"], "%Y%m%d%H%M%S") - timedelta(seconds=data["uptime_sec"])
+    boot = _time(data["now"]) - timedelta(seconds=data["uptime_sec"])
     return (boot + timedelta(seconds=cfg["startup_grace_sec"])).replace(second=0) + MINUTE
 
 
-def _minutes(data: dict, cfg: dict) -> tuple[list[datetime], int]:
-    """(지금 판정할 수 있는 분, 구간이 다 차려면 더 기다릴 분).
-
-    판정하는 분을 담은 파일은 settle_sec 전에 이미 끝났다. 부팅 직후의 분은 뺀다.
-    """
-    now = datetime.strptime(data["now"], "%Y%m%d%H%M%S")
-    settled = (now - timedelta(seconds=cfg["settle_sec"])).replace(second=0)
+def _window(data: dict, cfg: dict) -> tuple[datetime, datetime]:
+    """지금 읽은 시각으로 잡은 구간의 (첫 분, 마지막 분). 마지막 분의 파일은 settle_sec 전에 이미 끝났다."""
+    settled = (_time(data["now"]) - timedelta(seconds=cfg["settle_sec"])).replace(second=0)
     last = settled - data["recording_min"] * MINUTE
-    first = last - (cfg["window_min"] - 1) * MINUTE
-    start = max(first, _steady(data, cfg))
-    return [start + i * MINUTE for i in range((last - start) // MINUTE + 1)], (start - first) // MINUTE
+    return last - (cfg["window_min"] - 1) * MINUTE, last
+
+
+def _minutes(data: dict, cfg: dict) -> tuple[list[datetime], int]:
+    """(지금 판정할 수 있는 분, 구간이 다 차려면 더 기다릴 분)."""
+    first, last = _window(data, cfg)
+    start = _time(data["start"])
+    return [start + i * MINUTE for i in range((last - start) // MINUTE + 1)], max(0, (start - first) // MINUTE)
 
 
 def _starts(data: dict, channel: str) -> dict[datetime, str]:
@@ -127,7 +140,12 @@ def collect(ssh, cfg: dict) -> dict:
     data = _parse(ssh.run(state_command()) or "")
     if data["now"] is None or data["uptime_sec"] is None or not data["channels"]:
         return data
-    for line in (ssh.run(files_command(cfg, data["recording_min"])) or "").splitlines():
+    first = _window(data, cfg)[0]
+    start = max(first, _steady(data, cfg))  # 부팅 직후의 분은 뺀다
+    start = _first_start[ssh] = max(min(start, _first_start.get(ssh, start)), first - _MAX_GROWTH)
+    data["start"] = f"{start:%Y%m%d%H%M%S}"
+    back_min = max(0, (_time(data["now"]) - start) // MINUTE)
+    for line in (ssh.run(files_command(back_min)) or "").splitlines():
         if line.startswith("F=") and (m := _NAME.search(line)):
             data["files"].setdefault(m.group(2), {})[m.group(1)] = line[2:]
     minutes, waiting = _minutes(data, cfg)
@@ -152,7 +170,7 @@ def _ranges(minutes: list[datetime]) -> str:
             groups[-1].append(m)
         else:
             groups.append([m])
-    return ", ".join(f"{g[0]:%H:%M}" + (f"~{g[-1]:%H:%M}" if len(g) > 1 else "") for g in groups)
+    return _listed([f"{g[0]:%H:%M}" + (f"~{g[-1]:%H:%M}" if len(g) > 1 else "") for g in groups])
 
 
 def _listed(items: list[str]) -> str:
