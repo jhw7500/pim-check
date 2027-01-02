@@ -78,8 +78,16 @@ def resolve_rule(rules: dict, combo_key: str):
     return None
 
 
-def build_case(combo: tuple, schema: dict, no_reboot: bool = False) -> tuple[dict, str]:
-    """조합 하나로부터 YAML 케이스 dict를 생성한다."""
+def _is_ord_vcm(jq_path: str) -> bool:
+    """edgeconf_pim.json 이 아니라 ord_vcm_conf.json 에 있는 설정인지."""
+    return jq_path.startswith((".ORD", ".VCM", ".ETC"))
+
+
+def build_case(combo: tuple, schema: dict, config_snapshot: bool = False) -> tuple[dict, str]:
+    """조합 하나로부터 YAML 케이스 dict를 생성한다.
+
+    config_snapshot: 지켜보지 않고 한 번만 보며, 쓴 설정값이 재부팅 뒤에도 남았는지 확인한다.
+    """
     # capture.enable 기본값 false 명시 — cap_on axis가 true로 override.
     # 미명시 시 직전 case의 capture=true가 잔존하여 record=false와 결합,
     # 녹화 파이프라인이 멈추는 버그 방지 (each case가 capture 상태를 완전 정의).
@@ -140,32 +148,24 @@ def build_case(combo: tuple, schema: dict, no_reboot: bool = False) -> tuple[dic
     stab_rules = expectations.get("stabilize_sec", {})
     stabilize = resolve_rule(stab_rules, combo_key) or 30
 
-    if no_reboot:
-        case = {
-            "name": f"[auto] {'_'.join(name_parts)}",
-            "description": f"Auto-generated: {' '.join(name_parts)}",
-            "checks": checks,
-        }
-        # no_reboot 케이스는 edgeconf_changes 대신 custom_commands로 검증
+    ord_vcm_changes = {k: v for k, v in edgeconf_changes.items() if _is_ord_vcm(k)}
+    setup = {"edgeconf_changes": {k: v for k, v in edgeconf_changes.items()
+                                  if k not in ord_vcm_changes}}
+    if ord_vcm_changes:
+        setup["ord_vcm_changes"] = ord_vcm_changes
+    setup.update({"reboot_after": True, "stabilize_sec": stabilize})
+    case = {
+        "name": f"[auto] {'_'.join(name_parts)}",
+        "description": f"Auto-generated: {' '.join(name_parts)}",
+        "setup": setup,
+        "checks": checks,
+    }
+    custom_commands = _build_config_checks(edgeconf_changes) if config_snapshot else []
+    custom_commands.extend(verify_commands)
+    if custom_commands:
+        checks["custom_commands"] = custom_commands
+    if config_snapshot:
         case["monitor"] = {"duration_sec": 0}
-        case["checks"]["custom_commands"] = _build_config_checks(edgeconf_changes)
-        if verify_commands:
-            case["checks"]["custom_commands"].extend(verify_commands)
-    else:
-        case = {
-            "name": f"[auto] {'_'.join(name_parts)}",
-            "description": f"Auto-generated: {' '.join(name_parts)}",
-            "setup": {
-                "edgeconf_changes": edgeconf_changes,
-                "reboot_after": True,
-                "stabilize_sec": stabilize,
-            },
-            "checks": checks,
-        }
-        if verify_commands:
-            if "custom_commands" not in case["checks"]:
-                case["checks"]["custom_commands"] = []
-            case["checks"]["custom_commands"].extend(verify_commands)
 
     return case, "_".join(name_parts)
 
@@ -175,7 +175,7 @@ def _build_config_checks(changes: dict) -> list[dict]:
     commands = []
     for jq_path, expected in changes.items():
         # ord_vcm_conf.json 경로 판별
-        if jq_path.startswith(".ORD") or jq_path.startswith(".VCM") or jq_path.startswith(".ETC"):
+        if _is_ord_vcm(jq_path):
             conf_file = "/root/shared_v/ord_vcm_conf.json"
         else:
             conf_file = "/root/shared_v/edgeconf_pim.json"
@@ -229,7 +229,7 @@ def generate_cases(profiles_dir: str) -> list[str]:
         source = sources[source_name]
         axes = source["axes"]
         cross_axes = group["cross"]
-        no_reboot = group.get("no_reboot", False)
+        config_snapshot = group.get("config_snapshot", False)
 
         output_dir = os.path.join(
             os.path.dirname(os.path.abspath(profiles_dir)),
@@ -241,10 +241,10 @@ def generate_cases(profiles_dir: str) -> list[str]:
         print(f"\n[{group['name']}] source={source_name}, axes={cross_axes}")
 
         for combo in generate_combinations(axes, cross_axes):
-            case_data, slug = build_case(combo, schema, no_reboot=no_reboot)
+            case_data, slug = build_case(combo, schema, config_snapshot=config_snapshot)
 
-            # 수동 케이스와 중복 체크 (reboot 케이스만)
-            if not no_reboot and "setup" in case_data:
+            # 수동 케이스와 중복 체크 (edgeconf 만 바꾸는 케이스만)
+            if "ord_vcm_changes" not in case_data["setup"]:
                 if any(_changes_match(case_data["setup"]["edgeconf_changes"], m)
                        for m in manual_changes):
                     print(f"  skip: {slug} (manual case exists)")

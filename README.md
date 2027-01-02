@@ -265,10 +265,10 @@ class UptimeCheck(BaseCheck):
 `profiles/base.yaml`에 알려진 이슈를 등록하면 FAIL 대신 WARN으로 표시됩니다.
 
 ```yaml
-known_issues:
-  - check: thermal
-    reason_contains: "Temperature"
-    label: "HW cooling issue (ISSUES.md #4)"
+known_issues:            # 지금 등록된 항목은 없다. 아래는 형식 예시
+  - check: custom_commands
+    reason_contains: "FTP 서비스 미실행"   # 사유의 일부만 맞아도 걸리므로 좁게 적는다
+    label: "FTP를 쓰지 않는 보드"
 
 retry_policy:          # 체크별 SSH 재시도 횟수
   process: 2

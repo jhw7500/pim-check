@@ -86,8 +86,10 @@ checks:
       on_fail: "SD 카드 사용률 90% 초과 또는 확인 실패 — Board #17 자동 삭제 확인"
 
     # === eMMC에 영상 미저장 (Board #24) ===
-    - name: "eMMC /mnt/sd-cam에 데이터 미생성"
-      command: "find /mnt/sd-cam -name '*.mp4' 2>/dev/null | wc -l | tr -d ' '"
+    # -xdev 는 마운트된 SD 안으로 들어가지 않는다. SD 가 마운트된 동안 그 아래 가려진
+    # eMMC 파일은 보이지 않는다.
+    - name: "eMMC의 SD 경로(/mnt/sd*)에 영상 없음"
+      command: "find /mnt -xdev -path '/mnt/sd*' \\( -name '*.mp4' -o -name '*.ts' \\) 2>/dev/null | wc -l | tr -d ' '"
       expected: "0"
       on_fail: "eMMC에 영상 데이터 생성됨 — Board #24 FAIL"
 

@@ -17,6 +17,10 @@ DEFAULT_HEARTBEAT_MAX_AGE_SEC = 30
 # epoch 초는 11자리를 넘지 않는다 — 초과는 값 오염 (구 셸 체크의 오버플로 가드 승계).
 _MAX_EPOCH_DIGITS = 11
 
+# channels/ch{N}_error 에서 오류가 없다는 값. 빈 값은 BG_Check 가 파일을 다시 쓰는 순간에
+# 읽힐 수 있어 오류로 보지 않는다 (multi_*.yaml 의 채널 점검과 같은 기준).
+_NO_CHANNEL_ERROR = ("false", "0", "")
+
 
 def heartbeat_command(state_dir: str) -> str:
     """timestamp 값과 보드 현재 시각을 한 왕복으로 읽는 명령.
@@ -90,6 +94,10 @@ class CamStateCheck(BaseCheck):
         for name, value in data.get("streaks", {}).items():
             if value > max_streak:
                 issues.append(f"{name}={value} exceeds max_streak={max_streak}")
+
+        for name, value in sorted(data.get("channels", {}).items()):
+            if value not in _NO_CHANNEL_ERROR:
+                issues.append(f"{name}={value}")
 
         hb_issue = self._heartbeat_issue(data.get("heartbeat"), cam_config)
         if hb_issue:

@@ -1397,10 +1397,16 @@ sources:
             values:
               ".ORD.disk_manage": true
               ".ORD.event_auto_remove": true
+            verify: &ord_running
+              - name: "ORD 프로세스 실행 중"
+                command: "pgrep -x ord > /dev/null && echo RUNNING || echo STOPPED"
+                expected: "RUNNING"
+                on_fail: "이 설정으로 재부팅한 뒤 ORD 프로세스 미실행"
           - name: "disk_off"
             values:
               ".ORD.disk_manage": false
               ".ORD.event_auto_remove": false
+            verify: *ord_running
 
       vcm_srt:
         keys:
@@ -1409,9 +1415,15 @@ sources:
           - name: "srt_on"
             values:
               ".VCM.srt_enable": true
+            verify: &vcm_running
+              - name: "VCM 프로세스 실행 중"
+                command: "pgrep -x vcm > /dev/null && echo RUNNING || echo STOPPED"
+                expected: "RUNNING"
+                on_fail: "이 설정으로 재부팅한 뒤 VCM 프로세스 미실행"
           - name: "srt_off"
             values:
               ".VCM.srt_enable": false
+            verify: *vcm_running
 
 # 기대값 계산 규칙
 # 우선순위: 정확한 키 매칭 > 와일드카드 매칭 (fnmatch 스타일)
@@ -1455,9 +1467,7 @@ expectations:
     "720p+30fps": 30
     "fhd+15fps": 40
     "fhd+30fps": 40
-    # ord_vcm은 재부팅 불필요
-    "disk_*": 0
-    "srt_*": 0
+    "disk_*": 30   # ord_vcm: ord_disk x vcm_srt
 
 # 조합 생성 규칙
 # edgeconf: resolution x fps = 4 조합 (ch0 만 켠다)
@@ -1505,8 +1515,8 @@ generation:
       cross: [ord_disk, vcm_srt]
       output_dir: profiles/generated
       filename_pattern: "gen_ord_{ord_disk}_{vcm_srt}.yaml"
-      # ord_vcm 케이스는 재부팅 불필요, 스냅샷만
-      no_reboot: true
+      # 설정을 쓰고 재부팅한 뒤, 값이 남아 있는지와 프로세스를 스냅샷 한 번으로 본다
+      config_snapshot: true
 
     - name: recording_time
       source: edgeconf

@@ -67,5 +67,30 @@ class TestThermalCheckValidate(unittest.TestCase):
         self.assertIn("80", reason)
 
 
+class TestThermalCheckUnread(unittest.TestCase):
+    """온도를 못 읽으면 뜨거운지 알 수 없으므로 통과시키지 않는다."""
+
+    CONFIG = {"thermal": {"max_temp_c": 93, "warn_temp_c": 88}}
+
+    def _judge(self, zone0, zone1):
+        ssh = MagicMock()
+        ssh.run.side_effect = lambda cmd: zone0 if "zone0" in cmd else zone1
+        check = ThermalCheck()
+        return check.validate(check.collect(ssh, self.CONFIG), self.CONFIG)
+
+    def test_unread_zone_fails(self):
+        for zones in ((None, None), ("65000", None), (None, "65000"), ("65000", "n/a")):
+            with self.subTest(zones=zones):
+                passed, reason = self._judge(*zones)
+                self.assertFalse(passed)
+                self.assertIn("unreadable", reason)
+
+    def test_over_limit_is_reported_even_when_the_other_zone_is_unread(self):
+        self.assertEqual(self._judge("120000", None), (False, "Temperature 120.0 > max 93"))
+
+    def test_readable_zones_still_pass(self):
+        self.assertEqual(self._judge("65000", "66000"), (True, "OK"))
+
+
 if __name__ == "__main__":
     unittest.main()

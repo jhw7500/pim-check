@@ -727,7 +727,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
     # 매니저가 든 스냅샷은 "마지막 케이스 직전" 상태다. 파일별 **최초** 스냅샷을
     # 따로 모아 두고 끝에서 그것으로 되돌린다. 복원 **대상**도 캠페인 기준이어야
     # 한다 — 중간 케이스가 ord_vcm 을 바꾸고 마지막이 edgeconf 만 바꾸면 ord_vcm 이
-    # 되돌려지지 않는다(ord_vcm_changes 를 쓰는 케이스가 6건 있다).
+    # 되돌려지지 않는다(ord_vcm_changes 를 쓰는 케이스가 10건 있다).
     campaign_snapshots: dict[str, str] = {}
     campaign_edge_changes: dict = {}
     campaign_ord_changes: dict = {}

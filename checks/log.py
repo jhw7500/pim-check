@@ -15,8 +15,8 @@ class LogCheck(BaseCheck):
         patterns = config.get("logs", {}).get("error_patterns", [])
         output = ssh.run("journalctl --no-pager --since '5 minutes ago' -p err 2>/dev/null")
 
-        if output is None or "No entries" in output:
-            return {"matches": []}
+        if output is None:
+            return {"matches": [], "error": "error log unreadable (got: None)"}
 
         matches = []
         for pattern in patterns:
@@ -29,6 +29,8 @@ class LogCheck(BaseCheck):
         return {"matches": matches}
 
     def validate(self, data: dict, config: dict) -> tuple[bool, str]:
+        if data.get("error"):
+            return (False, data["error"])
         matches = data.get("matches", [])
         if matches:
             details = ", ".join(f"{m['pattern']}:{m['line'][:80]}" for m in matches)

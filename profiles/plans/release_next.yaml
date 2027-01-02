@@ -63,6 +63,14 @@ execution:
   # monitor_until_pass 미사용: release gate(threshold 1.0 + baseline 비교)라
   # 첫 통과 스냅샷 이후의 drift 까지 끝까지 관측해야 한다.
 
+# 모든 case 에서 채널별 프레임 흐름을 본다. 카메라 드라이버가 프레임을 잃어도 녹화 파일의
+# 프레임 수가 정상으로 보이므로(jhw7500/imx-isi#3), 인코더에 들어간 프레임 수를 따로 본다.
+# process_restart_smoke 는 케이스 yaml 의 frame_flow.path: null 로 빠진다.
+case_overrides:
+  checks:
+    frame_flow:
+      enabled: true
+
 gate:
   threshold_pass_rate: 1.0   # release gate는 100% 요구
   allow_known_issue: true
