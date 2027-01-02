@@ -14,12 +14,28 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 
 # 호스트: IPv4/호스트네임 문자만 (shell 미사용이지만 추가 방어).
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,253}$")
 # 유저: 일반 유닉스 계정 문자.
 _USER_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _CONTROL_FILE = ".control.json"
+
+# 예약 시스템(jhw-control)에 등록된 보드의 주소 → board id. 이 주소는 예약을 잡아야 시작한다.
+RESERVED_BOARDS = {"192.168.214.4": "pim"}
+# 보드를 바꾸지 않는 plan — 시작 확인 창을 띄우지 않는다. tests/test_plans_read_only.py 가
+# 이 목록의 plan 이 정말 읽기만 하는지 검사한다.
+READ_ONLY_PLANS = frozenset({"smoke_safe", "smoke_4ch_gate"})
+
+
+def reserved_board(host: str) -> str | None:
+    """host 가 예약 대상 보드면 board id. 192.168.214.004 처럼 달리 적은 같은 주소도 알아본다."""
+    try:
+        host = socket.inet_ntoa(socket.inet_aton(host))
+    except OSError:
+        pass
+    return RESERVED_BOARDS.get(host)
 
 
 def is_valid_host(host) -> bool:

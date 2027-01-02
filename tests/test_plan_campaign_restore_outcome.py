@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import xml.etree.ElementTree as ET
 from unittest.mock import MagicMock
 
@@ -59,7 +61,7 @@ def campaign(tmp_path):
     }))
     sessions = []
     reset_calls = []
-    failures = {"stage": "reset", "engine": None}
+    failures = {"stage": "reset", "engine": None, "during_reset": lambda: None}
 
     def ssh_factory(*args):
         ssh = MagicMock()
@@ -81,6 +83,7 @@ def campaign(tmp_path):
             return True
 
         def reset(*args, **kwargs):
+            failures["during_reset"]()
             reset_calls.append((args, kwargs))
             if failures["stage"] == "reset":
                 raise TimeoutError("restore reboot did not return")
@@ -119,6 +122,52 @@ def campaign(tmp_path):
         "ssh_factory": ssh_factory, "setup_factory": setup_factory,
         "engine_factory": engine_factory,
     }
+
+
+@pytest.fixture
+def stop_handlers():
+    """pim_check 가 거는 진짜 중지 처리기. 시험이 끝나면 원래 처리기로 되돌린다."""
+    old = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    pim_check._install_graceful_exit_handlers()
+    yield lambda *names: [os.kill(os.getpid(), getattr(signal, n)) for n in names]
+    for sig, handler in old.items():
+        signal.signal(sig, handler)
+
+
+def _interrupted(campaign):
+    """중지 신호로 끝났는지. 그대로 올리면 pytest 전체가 멈춘다."""
+    try:
+        campaign["execute"]()
+    except KeyboardInterrupt:
+        return True
+    return False
+
+
+@pytest.mark.parametrize("sent", [("SIGTERM",), ("SIGINT",), ("SIGINT", "SIGTERM"), ("SIGINT", "SIGINT")],
+                         ids="+".join)
+@pytest.mark.parametrize("stopped_in", ["restore", "case"])
+def test_stop_signal_does_not_cut_the_final_restore(campaign, stop_handlers, sent, stopped_in):
+    """원본 설정은 이 프로세스의 메모리에만 있다 — 복원이 끊기면 바뀐 보드가 남는다."""
+    campaign["failures"]["stage"] = None
+    campaign["failures"]["during_reset"] = lambda: stop_handlers(*sent)
+    before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)]
+    if stopped_in == "case":
+        campaign["failures"]["engine"] = lambda *a, **k: stop_handlers("SIGTERM")
+    assert _interrupted(campaign) is (stopped_in == "case")
+    assert len(campaign["reset_calls"]) == 1, "복원 재부팅이 끝나지 않았다"
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)] == before
+
+
+def test_final_restore_survives_a_closed_output(campaign, stop_handlers, monkeypatch):
+    """`| tee` 로 보던 사람이 Ctrl+C 를 누르면 tee 가 먼저 죽어 안내 문구를 쓸 수 없다."""
+    def closed(*_a):
+        raise BrokenPipeError
+
+    campaign["failures"]["stage"] = None
+    campaign["failures"]["during_reset"] = lambda: stop_handlers("SIGINT")
+    monkeypatch.setattr(plan_mod.os, "write", closed)
+    assert not _interrupted(campaign)
+    assert len(campaign["reset_calls"]) == 1
 
 
 @pytest.mark.parametrize("stage", ["adopt", "reset"])

@@ -18,8 +18,18 @@ def _install_graceful_exit_handlers() -> None:
 
     SIGKILL은 OS 레벨이라 handler로 잡을 수 없음 — 사용자는 `kill -TERM`
     또는 Ctrl+C 사용 권장.
+
+    두 번째 SIGTERM 은 무시한다 — 보드 예약(`board with`) 아래에서 프로세스 그룹에 보내면
+    직접 온 것과 예약 도구가 전달한 것, 두 번을 받아 teardown 이 끊긴다.
     """
+    terminating = False
+
     def _handler(signum, _frame):
+        nonlocal terminating
+        if signum == signal.SIGTERM:
+            if terminating:
+                return
+            terminating = True
         sig_name = "SIGINT" if signum == signal.SIGINT else "SIGTERM"
         raise KeyboardInterrupt(f"{sig_name} received — running teardown")
 

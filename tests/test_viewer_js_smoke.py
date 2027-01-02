@@ -147,3 +147,51 @@ def test_index_html_js_loads_without_pageerror():
                 assert errors == [], f"pageerror: {errors}\nconsole errors: {console_errors}"
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("plan, hosts, answer, asked, sent", [
+    ("smoke", ["192.168.214.4"], False, "보드를 예약한 뒤 시작합니다", False),
+    ("smoke", ["192.168.214.4"], True, "보드를 예약한 뒤 시작합니다", True),
+    ("smoke", ["203.0.113.9"], True, "203.0.113.9: 예약으로 보호되지 않습니다", True),
+    ("smoke_safe", ["192.168.214.4"], False, None, True),
+    ("smoke", ["192.168.214.4", "203.0.113.9"], False, "203.0.113.9: 예약으로 보호되지 않습니다", False),
+    ("smoke", ["192.168.214.4", "203.0.113.9"], True, "203.0.113.9: 예약으로 보호되지 않습니다", True),
+])
+def test_start_asks_before_a_run_that_changes_the_board(monkeypatch, plan, hosts, answer, asked, sent):
+    """설정을 바꾸는 plan 은 확인 창에서 승낙해야 /start 를 보낸다. 요청은 가로채 서버에 닿지 않는다."""
+    monkeypatch.setenv("JHW_CONTROL_BIN", "/nonexistent")  # 가로채지 못해도 보드 시험은 시작되지 않는다
+    port = _free_port()
+    with _viewer(port), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            posts: list[dict] = []
+            dialogs: list[str] = []
+
+            def _start(route):
+                posts.append(route.request.post_data_json)
+                route.fulfill(json={"ok": True, "plan": plan, "host": hosts[0], "started": []})
+
+            def _dialog(d):
+                dialogs.append(d.message)
+                d.accept() if answer else d.dismiss()
+
+            page.route("**/start", _start)
+            page.on("dialog", _dialog)
+            page.goto(f"http://127.0.0.1:{port}/")
+            page.wait_for_function("RESERVED_HOSTS.length > 0")
+            page.select_option("#c_plan", plan)
+            if len(hosts) == 1:
+                page.fill("#c_host", hosts[0])
+                page.click("#c_start")
+            else:
+                page.click("#c_mt_toggle")
+                page.fill("#mt_hosts", "\n".join(hosts))
+                page.click("#mt_start")
+            page.wait_for_timeout(300)
+            assert len(dialogs) == (1 if asked else 0)
+            if asked:
+                assert asked in dialogs[0] and dialogs[0].startswith("smoke 시험은")
+            assert [r["plan"] for r in posts] == ([plan] if sent else [])
+        finally:
+            browser.close()

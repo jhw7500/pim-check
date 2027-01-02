@@ -14,6 +14,7 @@ from checks.frame_flow import frame_flow_command
 from config import load_profile
 from engine import Engine
 from plan import execute_plan, load_plan, resolve_cases
+from run_control import READ_ONLY_PLANS
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROFILES = str(ROOT / "profiles")
@@ -27,6 +28,10 @@ _READER = re.compile(
 _WRITE_OPTION = re.compile(
     r"\s-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b|\s--(vacuum|rotate|flush)|\bsystem\s*\(|\bprint[^;}]*[>|]")
 _SHELL_WORD = re.compile(r"(if|then|else|elif|do|while|until|!|\{)\s+|\w+=\S*\s*")
+
+
+def test_dashboard_skips_the_question_only_for_the_plans_checked_here():
+    assert READ_ONLY_PLANS == set(READ_ONLY)
 
 
 def writes(command: str) -> bool:
