@@ -13,6 +13,7 @@ import copy
 import fnmatch
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1247,6 +1248,14 @@ def _render_json(plan: Plan, executions: list[CaseExecution],
         json.dump(payload, f, indent=2, ensure_ascii=False)
 
 
+_XML_INVALID = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _xml_text(text: str) -> str:
+    """XML 1.0 이 허용하지 않는 문자(ESC 등)를 '?' 로 바꾼다. 실패 이유에는 보드 출력이 그대로 실린다."""
+    return _XML_INVALID.sub("?", text)
+
+
 def _render_junit(plan: Plan, executions: list[CaseExecution],
                   gate: GateResult, host: str, timestamp: str,
                   path: str) -> None:
@@ -1266,11 +1275,11 @@ def _render_junit(plan: Plan, executions: list[CaseExecution],
             "time": str(exe.duration_sec),
         })
         if not exe.passed:
-            failure_msg = exe.error or "case FAIL"
+            failure_msg = _xml_text(exe.error or "case FAIL")
             failure = ET.SubElement(tc, "failure", {"message": failure_msg})
-            failure.text = "\n".join(_failed_checks(exe.results)) or failure_msg
+            failure.text = _xml_text("\n".join(_failed_checks(exe.results))) or failure_msg
         if exe.earlier_failures:
-            ET.SubElement(tc, "system-out").text = "\n".join(earlier_failure_lines(exe))
+            ET.SubElement(tc, "system-out").text = _xml_text("\n".join(earlier_failure_lines(exe)))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tree = ET.ElementTree(suite)
     tree.write(path, encoding="utf-8", xml_declaration=True)

@@ -135,6 +135,13 @@ def test_reboot_during_monitoring_fails(back_at):
     assert BOOT_A in failed["board_connection"] and BOOT_B in failed["board_connection"]
 
 
+def test_reboot_at_the_end_of_the_window_is_named_as_a_reboot():
+    """창 끝에서 꺼져 늦게 돌아와도 복귀를 기다려 부팅을 대조한다."""
+    passed, failed = _case(down=lambda t: DURATION - 4 < t < DURATION + 100, reboot_at=DURATION)
+    assert not passed
+    assert "BOARD_REBOOTED" in failed["board_connection"]
+
+
 def test_reboot_before_the_all_pass_sample_fails_with_until_pass():
     """until_pass 는 전부 통과한 표본에서 바로 끝나므로 그 경로도 부팅을 대조한다."""
     passed, failed = _case(
@@ -230,6 +237,7 @@ def test_window_without_a_sample_is_retried(tmp_path):
     {"down": SHORT_DROPS[0]},                     # 한 번만 끊김
     {"down": lambda t: 60 < t < 200},             # 오래 끊겼지만 같은 부팅으로 돌아옴
     {"down": SHORT_DROPS[1]},                     # 창 끝의 짧은 끊김
+    {"down": lambda t: DURATION - 4 < t < DURATION + 100},  # 창 끝에서 오래 끊겼지만 같은 부팅
     {"boot_readable": lambda t: False},           # 끊기지 않았으면 boot_id 를 못 읽어도 통과
 ])
 def test_same_boot_still_passes(board):

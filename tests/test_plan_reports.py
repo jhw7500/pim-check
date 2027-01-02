@@ -80,6 +80,20 @@ class TestEarlierFailures(unittest.TestCase):
                 self.assertIn("## Retried Cases (1)", text["markdown_summary"])
                 self.assertIn("2차 실패: bps: 4731 < 8192", text["markdown_summary"])
 
+    def test_junit_stays_readable_when_a_reason_holds_control_characters(self):
+        """보드 출력의 ESC 는 XML 에 쓸 수 없다. 한글과 줄바꿈은 그대로 남는다."""
+        for passed in (True, False):
+            with self.subTest(passed=passed):
+                execution = _exe("a", passed)
+                execution.error = None if passed else "RUN\x1b"
+                execution.results[0]["reason"] = "지금\x00"
+                execution.earlier_failures = ["앞\x1b[31m\n다음"]
+                testcase = ET.fromstring(self._render(execution)["junit"]).find("testcase")
+                self.assertEqual(testcase.findtext("system-out"), "1차 실패: 앞?[31m\n다음")
+                if not passed:
+                    self.assertEqual(testcase.find("failure").get("message"), "RUN?")
+                    self.assertEqual(testcase.findtext("failure"), "x: 지금?")
+
     def test_reports_do_not_change_without_a_retry(self):
         text = self._render(_exe("a", True))
         self.assertNotIn("earlier_failures", text["json"])

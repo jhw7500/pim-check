@@ -198,8 +198,9 @@ class Engine:
 
     def _board_failure(self, boot_before: str | None, interval: int) -> str | None:
         """모니터 동안 보드가 꺼졌거나 재부팅했으면 그 사유, 아니면 None."""
+        lost = f"BOARD_LOST: no recovery within {DEFAULT_SHUTDOWN_TIMEOUT}s"
         if self._link == "lost":
-            return f"BOARD_LOST: no recovery within {DEFAULT_SHUTDOWN_TIMEOUT}s"
+            return lost
         for attempt in range(FINAL_CONTACT_ATTEMPTS):
             if attempt:
                 time.sleep(interval)
@@ -207,7 +208,9 @@ class Engine:
                 break
             self._link = "dropped"
         else:
-            return "BOARD_LOST: no connection at the end of monitoring"
+            # 창 중간의 끊김처럼 복귀를 기다려, 꺼진 것인지 접속만 끊긴 것인지 부팅으로 가린다
+            if not self._wait_for_recovery():
+                return lost
         boot_after = self._read_boot_id()
         if boot_before and boot_after:
             if boot_before != boot_after:
