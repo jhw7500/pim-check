@@ -23,7 +23,7 @@ from checks.frame_flow import (CHANNEL_ENABLE_KEYS, DEFAULT_FPS_TOLERANCE_PCT, E
                                _is_number)
 
 WAIT_TOKEN = "NEED_FRAME_WATCH"
-START_WAIT_SEC = 300  # 켜진 채널의 프레임이 모두 들어올 때까지 기다리는 시간
+START_WAIT_SEC = 300  # 이 안에 읽은 값에서 켜진 채널의 프레임이 모두 보여야 감시를 시작한다
 _SHOWN = 5  # 사유 한 줄에 이상마다 적을 횟수
 _watches: WeakKeyDictionary = WeakKeyDictionary()
 
@@ -84,9 +84,9 @@ class _Watch:
         # 죽은 gstApp 이 남긴 파일을 가르려고 앞에서 읽은 것과 달라진 스냅샷만 쓴다
         updated = bool(snap and before and self.seen != before)
         if self.started is None:
-            if data["waiting"] and data["waited_sec"] >= START_WAIT_SEC:
-                return  # 시작하지 못한 것으로 정해졌다. 뒤늦게 프레임이 들어와도 바꾸지 않는다
             data["waited_sec"] = int(now - self.began)
+            if data["waiting"] and data["waited_sec"] >= START_WAIT_SEC:
+                return  # 그 안에 읽은 값으로 시작하지 못했다. 지금 프레임이 들어와 있어도 시작하지 않는다
             data["waiting"] = self._not_ready(snap if updated else None, conf, cfg)
             if data["waiting"]:
                 return
