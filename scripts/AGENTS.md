@@ -105,8 +105,9 @@ SIGHUP을 받아도 같은 SIGTERM→teardown→KILL→reap 경로를 마친 뒤
 
 보드가 busy이면 exit 4로 즉시 실패한다. `board wait`, 재시도 루프, `|| true`, 직접
 `jhw-control board acquire`는 사용하지 않는다. Plan이 시작된 뒤의 exit 4는 보드 복구
-미확인이므로 보드를 확인하기 전에는 다음 실행을 하지 않는다. lease는 advisory이며 #108은 persistent
-web dashboard, Docker runner, non-plan CLI 모드를 소급 적용하지 않는다.
+미확인이므로 보드를 확인하기 전에는 다음 실행을 하지 않는다. lease는 advisory이며 #108은 구버전
+대시보드(`web.py`), Docker runner, non-plan CLI 모드를 소급 적용하지 않는다. `pim_web_viewer.py`는
+공유 보드(`run_control.RESERVED_BOARDS`)면 이 래퍼로 런을 시작한다.
 
 ### Hardware evidence gate
 

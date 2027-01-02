@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -45,6 +46,17 @@ MAX_CONCURRENT_TARGETS = 4
 # start_run 의 check-then-spawn 을 직렬화한다. ThreadingHTTPServer 는 요청마다 스레드라
 # 동시 /start 2건이 단일-런 가드를 모두 통과해 프로듀서가 2개 뜨는 TOCTOU 를 막는다.
 _START_LOCK = threading.Lock()
+# 예약 대상 보드의 런은 이 래퍼로 예약을 잡은 뒤에만 시작한다. 12h 는 예약 시스템의 일반 상한이고
+# hw-verify-plan.yml 도 같은 값을 쓴다. 런이 끝나면 예약은 바로 풀린다.
+RESERVE_WRAPPER = os.path.join(REPO_DIR, "scripts", "with_pim_board.sh")
+RESERVE_FOR = "12h"
+# 예약 응답은 보통 1초 안에 온다. 이 시간이 지나도 시험이 시작되지 않으면 시작하지 않은 것으로 본다.
+RESERVE_TIMEOUT = 15.0
+RUN_STARTED_MARK = "pim_web_viewer: run started"
+
+
+class ReservationRefused(Exception):
+    """보드 예약을 잡지 못해 시험을 시작하지 않았다."""
 
 
 def _producer_events_dir() -> str:
@@ -70,6 +82,8 @@ def control_status() -> dict:
         "active": pid is not None, "pid": pid,
         "plan": info.get("plan"), "host": info.get("host"),
         "started_at": info.get("started_at"), "plans": _list_plans(),
+        "read_only_plans": sorted(run_control.READ_ONLY_PLANS),
+        "reserved_hosts": sorted(run_control.RESERVED_BOARDS),
     }
 
 
@@ -132,11 +146,13 @@ def start_run(params: dict) -> tuple[int, dict]:
             # 비밀번호 env / argv 조립 / start_new_session 처리가 single·multi 양쪽
             # 동일하게 유지된다 — 이후 인자 추가 시 한 곳만 수정하면 된다.
             pid = _spawn_one_target(events_dir, clean, bool(params.get("until_pass")))
+        except ReservationRefused as e:
+            return 409, {"ok": False, "error": str(e)}
         except Exception as e:  # noqa: BLE001 — spawn 실패는 클라이언트에 그대로 보고
             return 500, {"ok": False, "error": f"spawn 실패: {e}"}
         run_control.write_control(events_dir, {
             "pid": pid, "plan": clean["plan"], "host": clean["host"],
-            "started_at": time.time(),
+            "started_at": time.time(), "board": run_control.reserved_board(clean["host"]),
         })
     return 200, {"ok": True, "pid": pid, "plan": clean["plan"], "host": clean["host"]}
 
@@ -146,10 +162,16 @@ def _spawn_one_target(events_dir: str, clean: dict, until_pass: bool) -> int:
 
     caller (single/multi 양쪽) 가 공유하는 작은 헬퍼 — argv 조립과 비밀번호 env 처리
     의 단일 진실 지점을 두어 두 경로의 차이가 우연히 벌어지지 않게 한다.
+
+    예약 대상 보드면 예약을 잡고 시험이 시작된 것을 확인한 뒤에 돌아온다. 잡지 못하면
+    ``ReservationRefused``.
     """
     os.makedirs(events_dir, exist_ok=True)
     child_env = {**os.environ, "PIM_PASSWORD": clean["password"]}
-    with open(os.path.join(events_dir, "viewer_run.log"), "ab") as logf:
+    board = run_control.reserved_board(clean["host"])
+    log_path = os.path.join(events_dir, "viewer_run.log")
+    with open(log_path, "ab") as logf:
+        log_start = logf.tell()
         # NOTE: _check_paramiko_available() 가 같은 sys.executable 의 paramiko import
         # 가능 여부로 자식의 sshpass 폴백 위험을 판단한다. 만약 여기를 다른 interpreter
         # (e.g. shutil.which('python3'), 하드코딩 경로, 별도 venv) 로 바꾸면 그 함수의
@@ -160,13 +182,56 @@ def _spawn_one_target(events_dir: str, clean: dict, until_pass: bool) -> int:
                 "--json", "--html", "--log"]
         if until_pass:
             argv.append("--until-pass")
+        if board:
+            child_env["PIM_BOARD_ID"] = board
+            argv = [RESERVE_WRAPPER, "--for", RESERVE_FOR,
+                    "--purpose", f"dashboard: {clean['plan']}", "--",
+                    "/bin/sh", "-c", 'echo "$0"; exec "$@"', RUN_STARTED_MARK, *argv]
         proc = subprocess.Popen(
             argv,
             cwd=REPO_DIR, env=child_env, stdout=logf,
             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+    if board:
+        _wait_run_started(proc, log_path, log_start)
     return proc.pid
+
+
+def _wait_run_started(proc, log_path: str, log_start: int) -> None:
+    """래퍼가 예약을 잡고 시험을 시작할 때까지 기다린다. 시작하지 못했으면 ``ReservationRefused``.
+
+    종료 코드는 쓰지 않는다 — main() 이 SIGCHLD 를 무시하므로 poll() 이 늘 0 을 준다.
+    """
+    deadline = time.monotonic() + RESERVE_TIMEOUT
+    while True:
+        exited = proc.poll() is not None  # 로그보다 먼저 읽어야 마지막 출력을 놓치지 않는다
+        with open(log_path, "rb") as f:
+            f.seek(log_start)
+            out = f.read().decode("utf-8", "replace")
+        if RUN_STARTED_MARK in out.splitlines():
+            return
+        if exited:
+            raise ReservationRefused(_refusal_reason(out))
+        if time.monotonic() >= deadline:
+            _signal_pid(proc.pid, signal.SIGKILL)  # 시험은 아직 시작되지 않았다
+            raise ReservationRefused("보드 예약 응답이 없어 시작하지 않았습니다")
+        time.sleep(0.05)
+
+
+def _refusal_reason(out: str) -> str:
+    """래퍼 출력에서 사용자에게 보여 줄 거절 이유를 만든다."""
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    for line in reversed(lines):
+        try:
+            err = json.loads(line)["error"]
+            held = err["conflicting_board"]
+            until = datetime.fromisoformat(held["granted_until"].replace("Z", "+00:00"))
+            return (f"보드가 예약돼 있어 시작하지 않았습니다 — {held['purpose']} "
+                    f"({until.astimezone():%m-%d %H:%M}까지)")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return "보드를 예약하지 못해 시작하지 않았습니다 — " + (lines[-1][:300] if lines else "출력 없음")
 
 
 def _start_multi_target(params: dict) -> tuple[int, dict]:
@@ -227,6 +292,9 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
             "error": f"targets 의 host slug 충돌 (대소문자/'.'-'-' 정규화 결과 동일): {raw}",
         }
 
+    # 예약 대상 보드를 먼저 띄운다 — 예약이 거절되면 다른 타겟을 시작하기 전에 끝난다.
+    cleaned.sort(key=lambda c: run_control.reserved_board(c["host"]) is None)
+
     # 2단계: 락 안에서 per-host conflict 점검 → 모두 통과해야 spawn (all-or-nothing).
     with _START_LOCK:
         # active_pid 는 read 만 — makedirs 는 spawn 시점(_spawn_one_target)이 책임진다.
@@ -258,6 +326,7 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
                 run_control.write_control(per_dir, {
                     "pid": pid, "plan": clean["plan"], "host": clean["host"],
                     "started_at": time.time(),
+                    "board": run_control.reserved_board(clean["host"]),
                 })
         except Exception as e:  # noqa: BLE001 — spawn 실패는 클라이언트에 그대로 보고
             spawn_failure = e
@@ -276,6 +345,8 @@ def _start_multi_target(params: dict) -> tuple[int, dict]:
         for s in started:
             per_dir = run_stream.target_events_dir(base_events_dir, s["host"])
             run_control.clear_control(per_dir)
+        if isinstance(spawn_failure, ReservationRefused):
+            return 409, {"ok": False, "error": str(spawn_failure)}
         return 500, {"ok": False, "error": f"spawn 실패: {spawn_failure}",
                       "partial_started": started,
                       "cleanup_attempted": True}
@@ -310,14 +381,20 @@ def _stop_in_events_dir(events_dir: str) -> dict:
     legacy 단일 런(events_dir=root)과 per-host 런(events_dir=by-target/<slug>/)
     양쪽이 같은 종료 로직을 공유 — control 파일 위치만 다르고 흐름은 동일하므로
     한 helper. ``note`` 는 실패 케이스에서만 포함된다.
+
+    예약하고 시작한 런은 SIGTERM 만 보낸다 — 강제로 죽이면 설정을 되돌리지 못한 채 예약이 풀려
+    다음 사람이 바뀐 보드를 쓰게 된다. 복원이 끝날 때까지는 실행 중으로 남는다.
     """
     info = run_control.read_control(events_dir)
     pid = info.get("pid") if info else None
     if not isinstance(pid, int) or not run_control.pid_alive(pid):
         run_control.clear_control(events_dir)
         return {"stopped": False, "pid": None, "note": "관리 중인 런 없음"}
-    _terminate_pid(pid)
-    run_control.clear_control(events_dir)
+    if info.get("board"):
+        _signal_pid(pid, signal.SIGTERM)  # 상태파일은 런이 끝난 뒤 active_pid 가 지운다
+    else:
+        _terminate_pid(pid)
+        run_control.clear_control(events_dir)
     return {"stopped": True, "pid": pid}
 
 
@@ -897,6 +974,16 @@ async function tickOnce(){
 }
 // --- 제어판(plan 선택 → 시작/중지) ---------------------------------------
 let PLANS_KEY="";
+// /control 이 주는 값. 아직 못 받았으면 비어 있어 모든 plan 을 묻는다.
+let READ_ONLY_PLANS=[], RESERVED_HOSTS=[];
+function confirmStart(plan, hosts){
+  if(READ_ONLY_PLANS.includes(plan)) return true;
+  const open=hosts.filter(h=>!RESERVED_HOSTS.includes(h));
+  return confirm(plan+' 시험은 보드 설정을 바꾸거나 재부팅할 수 있습니다.\n대상: '+hosts.join(', ')+'\n'
+    +(open.length<hosts.length?'\n보드를 예약한 뒤 시작합니다. 다른 사람이 예약 중이면 시작하지 않습니다.':'')
+    +(open.length?'\n'+open.join(', ')+': 예약으로 보호되지 않습니다. 다른 사람이 쓰고 있지 않은지 먼저 확인하세요.':'')
+    +'\n\n시작할까요?');
+}
 function setCtrlActive(active){
   document.getElementById('c_start').disabled=active;
   document.getElementById('c_stop').disabled=!active;
@@ -916,6 +1003,7 @@ async function loadControl(){
         PLANS_KEY=key;
       }
     }
+    READ_ONLY_PLANS=d.read_only_plans||[]; RESERVED_HOSTS=d.reserved_hosts||[];
     setCtrlActive(!!d.active);
   }catch(e){ cmsg('제어판 상태 갱신 실패: '+e,'err'); }
 }
@@ -926,6 +1014,7 @@ async function startRun(){
   const password=document.getElementById('c_pass').value;
   if(!plan){ cmsg('플랜을 선택하세요','err'); return; }
   if(!host){ cmsg('타겟 IP를 입력하세요','err'); return; }
+  if(!confirmStart(plan,[host])) return;
   cmsg('시작 중…'); setCtrlActive(true);
   try{
     const r=await fetch('/start',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -940,7 +1029,7 @@ async function stopRun(){
   try{
     const r=await fetch('/stop',{method:'POST'});
     const d=await r.json();
-    if(d.ok){ cmsg(d.stopped?('중지됨 (pid '+d.pid+')'):'관리 중인 런 없음','ok'); setCtrlActive(false); }
+    if(d.ok){ cmsg(d.stopped?('중지 요청됨 (pid '+d.pid+')'):'관리 중인 런 없음','ok'); setCtrlActive(false); }
     else cmsg('실패: '+(d.error||r.status),'err');
   }catch(e){ cmsg('요청 오류: '+e,'err'); }
 }
@@ -1223,6 +1312,7 @@ async function startMulti(){
   if(hosts.length > MT_MAX){
     msg.textContent='최대 '+MT_MAX+'개까지 가능 ('+hosts.length+'개 입력됨)'; msg.className='cmsg err'; return;
   }
+  if(!confirmStart(plan, hosts)) return;
   const targets = hosts.map(h => ({host: h, user: user, password: password}));
   msg.textContent='시작 중…'; msg.className='cmsg';
   btn.disabled = true;

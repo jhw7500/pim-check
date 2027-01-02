@@ -44,7 +44,7 @@ python3 pim_web_viewer.py            # http://localhost:8077
 `jhw-control board status pim`으로 상태를 확인한다. 테스트가 시작된 뒤 exit 4로
 끝났다면 보드 복구를 확인하지 못한 것이다. 보드를 확인하기 전에는 다시 실행하지 않는다.
 
-### 2-B. 웹 제어판에서 직접 시작 (공유 보드에서는 사용 금지)
+### 2-B. 웹 제어판에서 직접 시작
 
 ```bash
 python3 pim_web_viewer.py            # http://localhost:8077
@@ -53,9 +53,9 @@ python3 pim_web_viewer.py            # http://localhost:8077
 브라우저에서 상단 제어판에 **플랜 선택 + 타겟 IP/유저/비번 입력 → ▶ 시작**.
 별도로 `pim_check.py` 를 실행할 필요가 없다(뷰어가 대신 spawn).
 
-> **점유 통합 제외**: 웹 제어판의 plan 실행은 현재 board lease를 획득하지 않는
-> 직접 실행 경로다. 공유 PIM 보드에서는 사용하면 안 되며, 통합될 때까지는 위
-> 터미널 1의 `scripts/with_pim_board.sh`로 감싼 CLI 실행만 지원되는 경로다.
+> **보드 예약**: 타겟이 공유 PIM 보드(`192.168.214.4`)면 `scripts/with_pim_board.sh` 로
+> 예약을 잡은 뒤 시작한다. 이미 예약돼 있거나 `jhw-control` 을 쓸 수 없으면 시작하지 않고
+> 이유를 보여준다. 그 밖의 주소(호스트 이름, 보드의 WiFi 주소 포함)는 예약 없이 시작한다.
 
 ---
 
@@ -68,8 +68,8 @@ python3 pim_web_viewer.py            # http://localhost:8077
 | 플랜 드롭다운 | `profiles/plans/*.yaml` 자동 목록 |
 | 타겟 IP | 예: `192.168.214.4` |
 | 유저 / 비번 | 기본 `root` / `root` 프리필 |
-| ▶ 시작 | 검증 후 `pim_check.py` 를 백그라운드로 실행 |
-| ■ 중지 | 실행 중인 런 종료(SIGTERM→SIGKILL) |
+| ▶ 시작 | 검증 후 `pim_check.py` 를 백그라운드로 실행. 읽기 전용 plan(`smoke_safe`, `smoke_4ch_gate`)이 아니면 먼저 확인 창을 띄운다 |
+| ■ 중지 | 실행 중인 런 종료(SIGTERM→SIGKILL). 예약하고 시작한 런은 SIGTERM 만 받고, 설정 복원이 끝나면 예약이 풀린다 |
 
 동작 규칙:
 
@@ -185,7 +185,7 @@ python3 pim_viewer.py <path.jsonl>    # 특정 스트림 보기
 | POST | `/stop` | 관리 중인 런 종료 |
 
 `/start` 응답: `{"ok": true, "pid": 123, "plan": "...", "host": "..."}` 또는
-`{"ok": false, "error": "..."}` (검증 실패 400 / 이미 실행 중 409 / spawn 실패 500).
+`{"ok": false, "error": "..."}` (검증 실패 400 / 이미 실행 중이거나 보드 예약 실패 409 / spawn 실패 500).
 
 ---
 
@@ -196,6 +196,8 @@ python3 pim_viewer.py <path.jsonl>    # 특정 스트림 보기
 | 뷰어가 "이벤트 스트림 없음" | 아직 런 시작 전. `--plan` 실행 또는 제어판에서 시작 |
 | `Producer lost — 신호 끊김` | 10초 이상 스트림 미갱신(프로세스 종료/멈춤). 로그 확인 |
 | 시작이 409 로 거부 | 이미 라이브 런 존재. 끝나거나 ■중지 후 재시도 |
+| `보드가 예약돼 있어 시작하지 않았습니다` | 표시된 시각까지 다른 사람(또는 중지 뒤 복원 중인 런)이 보드를 쓴다. 우회하지 않는다 |
+| `보드를 예약하지 못해 시작하지 않았습니다` | 뒤에 붙은 오류를 본다. 서비스로 띄웠다면 `PATH` 에 `jhw-control` 이 쓸 수 있는 node 가 있어야 한다 |
 | 시계가 이전 런 값으로 시작 | 구버전 뷰어. 최신으로 갱신(run_id 전환 시 자동 리셋) |
 | 포트 충돌(Address already in use) | 다른 뷰어가 점유. `--port` 로 다른 포트 사용 |
 

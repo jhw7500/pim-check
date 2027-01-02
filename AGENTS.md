@@ -115,5 +115,7 @@ CLI (pim_check.py)
   before running anything else on it. A lease failure prints no `pim_check.py` output.
 - Read-only commands such as `--list-plans`, history/report rendering, lint, and
   result comparison do not need the board lease.
-- The lease is advisory and issue #108 does not retrofit the persistent web
+- `pim_web_viewer.py` takes the lease itself when the target is the shared board
+  (`run_control.RESERVED_BOARDS`) and refuses to start when it cannot.
+- The lease is advisory and issue #108 does not retrofit the older `web.py`
   dashboard, Docker runner, or non-plan CLI modes.
