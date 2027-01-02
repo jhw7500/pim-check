@@ -50,6 +50,28 @@ setup:
     case "$S" in RUNNING|VERIFYING) ;; *) stop "recovery ended before the reboot (${S:-not active})" ;; esac
     echo "$ID $(cat /proc/sys/kernel/random/boot_id)" > "$A" && sync "$A" || stop "cannot write $A"
     systemctl reboot
+  # 다른 점검보다 먼저, 카메라와 녹화가 처음 돌아온 때를 기록에 적는다. 점검은 처음 적은 결과만 읽어,
+  # 점검이나 이 명령을 다시 실행해도 판정이 바뀌지 않는다.
+  inject_command: |
+    A=/root/shared_v/pim_recovery_reboot; B=$(cat /proc/sys/kernel/random/boot_id)
+    CH=$(jq -r '.VHL_CAM | [.i2c2.ch0, .i2c2.ch1, .i2c1.ch2, .i2c1.ch3]
+      | to_entries[] | select(.value.enable == true) | .key' /root/shared_v/edgeconf_pim.json 2>/dev/null)
+    while [ -s "$A" ]; do
+      S=$(cat /tmp/cam_state/state 2>/dev/null)
+      G=$(pgrep -x gstApp | head -1)
+      F=$(for f in $(find -L "/proc/$G/fd" -maxdepth 1 -type f -size +64k 2>/dev/null); do readlink "$f"; done)
+      BAD=""
+      for c in $CH; do
+        case "$F" in *"-ch$c.mp4.part"*|*"-ch$c.ts.part"*) ;; *) BAD="$BAD ch$c not recording;" ;; esac
+      done
+      [ "$S" = healthy ] || BAD=" cam_state=${S:-none};$BAD"
+      V=$(cut -d. -f1 /proc/uptime)
+      if [ -z "$CH" ]; then R="FAIL no enabled channel"
+      elif [ "$V" -gt 300 ]; then R="FAIL ${V}s after boot:${BAD:- recording, but not seen within 300s}"
+      elif [ -z "$BAD" ]; then R="OK ${V}s after boot"
+      else sleep 5; continue; fi
+      echo "$B $R" >> "$A"; break
+    done
 
 checks:
   custom_commands:
@@ -71,23 +93,9 @@ checks:
 
     - name: "부팅 5분 안에 카메라 정상, 채널마다 녹화 중"
       command: |
-        CH=$(jq -r '.VHL_CAM | [.i2c2.ch0, .i2c2.ch1, .i2c1.ch2, .i2c1.ch3]
-          | to_entries[] | select(.value.enable == true) | .key' /root/shared_v/edgeconf_pim.json 2>/dev/null)
-        [ -n "$CH" ] || { echo "FAIL no enabled channel"; exit 0; }
-        while :; do
-          S=$(cat /tmp/cam_state/state 2>/dev/null)
-          G=$(pgrep -x gstApp | head -1)
-          F=$(for f in $(find -L "/proc/$G/fd" -maxdepth 1 -type f -size +64k 2>/dev/null); do readlink "$f"; done)
-          BAD=""
-          for c in $CH; do
-            case "$F" in *"-ch$c.mp4.part"*|*"-ch$c.ts.part"*) ;; *) BAD="$BAD ch$c not recording;" ;; esac
-          done
-          [ "$S" = healthy ] || BAD=" cam_state=${S:-none};$BAD"
-          V=$(cut -d. -f1 /proc/uptime)
-          [ "$V" -le 300 ] || { echo "FAIL ${V}s after boot:${BAD:- recording, but not seen within 300s}"; exit 0; }
-          [ -n "$BAD" ] || { echo "OK ${V}s after boot"; exit 0; }
-          sleep 5
-        done
+        B=$(cat /proc/sys/kernel/random/boot_id)
+        R=$(sed -n "s/^$B //p" /root/shared_v/pim_recovery_reboot 2>/dev/null | head -1)
+        echo "${R:-FAIL no record of this boot}"
       expected_regex: "^OK "
       on_fail: "복구 도중 재부팅한 뒤 카메라나 녹화가 5분 안에 돌아오지 않음"
 

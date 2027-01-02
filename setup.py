@@ -9,6 +9,7 @@ import re
 import shlex
 import signal
 import subprocess
+import threading
 import time
 from typing import Callable
 
@@ -467,7 +468,7 @@ def readiness_kwargs(profile: dict) -> dict:
     }
 
 
-def hold_stop_signals() -> Callable[[], bool]:
+def hold_stop_signals(until: str = "the board settings are restored") -> Callable[[], bool]:
     """SIGTERM·SIGINT 를 무시하게 하고, 원래 처리기로 되돌리는 함수를 돌려준다.
     그 함수는 그동안 중지 신호가 왔는지 알려 준다.
 
@@ -480,7 +481,7 @@ def hold_stop_signals() -> Callable[[], bool]:
         nonlocal received
         received = True
         try:
-            os.write(2, b"[teardown] stop signal ignored until the board settings are restored\n")
+            os.write(2, f"[teardown] stop signal ignored until {until}\n".encode())
         except OSError:  # 출력이 끊겼어도 복원은 계속한다
             pass
 
@@ -1235,20 +1236,33 @@ class SetupManager:
         부팅이 계속 응답해도 복귀로 오판하지 않는다.
 
         command 가 NOT_REBOOTED 로 시작하는 답을 내면 재부팅하지 않은 것이라 기다리지 않고
-        RuntimeError 를 낸다."""
+        RuntimeError 를 낸다. 그런 명령이 도는 동안 온 중지는 답을 받은 뒤에 따른다.
+        답이 있어야 재부팅을 기다릴지 안다."""
         prev_boot_id = self._read_boot_id()
         self._went_down = False
         print(f"Sending reboot... (boot_id {prev_boot_id or 'unavailable'})")
+        refused = stopped = False
+        # 신호 처리기는 주 스레드에서만 바꿀 수 있고, 다른 스레드에는 중지가 오지 않는다
+        hold = command != "reboot" and threading.current_thread() is threading.main_thread()
         try:
+            release_stop_signals = hold_stop_signals("the reboot command answers") if hold else None
             try:
                 answer = self.ssh.run(command)
             except Exception:
                 answer = None  # reboot 시 SSH 연결 끊김은 정상
-            if isinstance(answer, str) and answer.startswith("NOT_REBOOTED"):
+            finally:
+                if release_stop_signals:
+                    stopped = release_stop_signals()
+            refused = isinstance(answer, str) and answer.startswith("NOT_REBOOTED")
+            if stopped:
+                raise KeyboardInterrupt
+            if refused:
                 raise RuntimeError(answer)
             time.sleep(10)  # 셧다운 대기
             self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
         except KeyboardInterrupt:
+            if refused:
+                raise
             # 꺼진 보드에는 원본 설정을 되돌릴 수 없고, 보드의 .bak 은 이 부팅에서 케이스
             # 설정으로 바뀐다. 기다림을 마저 끝낸 뒤 중지해야 호출자의 복원이 성공한다.
             release_stop_signals = hold_stop_signals()

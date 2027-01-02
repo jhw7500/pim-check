@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -15,6 +17,7 @@ import pytest
 import yaml
 
 import setup as setup_mod
+from checks.base_check import BaseCheck
 from config import load_profile
 from engine import Engine
 from plan import execute_plan, load_plan, resolve_cases
@@ -25,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1] / "profiles"
 CASE = "fault_reboot_during_recovery"
 PROFILE = load_profile(str(ROOT), case=CASE)
 REBOOT = PROFILE["setup"]["reboot_command"]
+WATCH = PROFILE["setup"]["inject_command"]
 INTERRUPTED, RETURNED = PROFILE["checks"]["custom_commands"]
 ID = "c0a26a35-f030-443d-9f78-25adbe2f5fa1"
 ANCHOR = "root/shared_v/pim_recovery_reboot"
@@ -238,21 +242,29 @@ def test_board_that_did_not_reboot_fails(tmp_path):
 
 def _returned(root, *, uptime=100, state="healthy", **kwargs):
     board = Board(root)
+    board.put(ANCHOR, f"{ID} boot-a")
+    board.put("proc/sys/kernel/random/boot_id", "boot-b")
     board.put("proc/uptime", f"{uptime}.50 1.00")
     board.put("tmp/cam_state/state", state)
     board.record(**kwargs)
     return board
 
 
+def _watch(board, **kwargs):
+    """점검 전에 기다려 적은 기록을 점검이 읽는다."""
+    assert board.shell(WATCH, **kwargs) == ""
+    return board.judge(RETURNED, **kwargs)
+
+
 @pytest.mark.parametrize("shell", ["/bin/sh", "bash"])
 @pytest.mark.parametrize("ext", ["mp4", "ts"])
 def test_healthy_board_passes_at_once(tmp_path, shell, ext):
-    assert _returned(tmp_path, ext=ext).judge(RETURNED, shell=shell) == (True, "OK 100s after boot")
+    assert _watch(_returned(tmp_path, ext=ext), shell=shell) == (True, "OK 100s after boot")
 
 
 @pytest.mark.parametrize("uptime,passed", [(300, True), (301, False)])
 def test_five_minutes_is_the_limit(tmp_path, uptime, passed):
-    got, output = _returned(tmp_path, uptime=uptime).judge(RETURNED)
+    got, output = _watch(_returned(tmp_path, uptime=uptime))
     assert got is passed, output
     assert passed or output == "FAIL 301s after boot: recording, but not seen within 300s"
 
@@ -260,7 +272,7 @@ def test_five_minutes_is_the_limit(tmp_path, uptime, passed):
 def test_board_that_comes_back_later_is_waited_for(tmp_path):
     board = _returned(tmp_path, state="degraded")
     board.put("tmp/cam_state/state", "healthy", at=20)
-    assert board.judge(RETURNED) == (True, "OK 200s after boot")
+    assert _watch(board) == (True, "OK 200s after boot")
 
 
 @pytest.mark.parametrize("kwargs,shown", [
@@ -274,7 +286,7 @@ def test_board_that_does_not_come_back_fails_after_five_minutes(tmp_path, kwargs
         board.put("pid", "")
     else:
         board = _returned(tmp_path, **kwargs)
-    passed, output = board.judge(RETURNED)
+    passed, output = _watch(board)
     assert not passed and output.startswith("FAIL 305s after boot:") and shown in output, output
     assert 300 < board.uptime() < SshClient("h", "u", "p").command_timeout
 
@@ -283,14 +295,41 @@ def test_only_enabled_channels_are_expected(tmp_path):
     board = _returned(tmp_path, channels=(0, 3))
     Board(tmp_path, enabled=(0, 3))
     board.put("pid", "1107")
-    passed, output = board.judge(RETURNED)
+    passed, output = _watch(board)
     assert passed, output
 
 
 def test_unreadable_settings_fail(tmp_path):
     board = _returned(tmp_path)
     board.put("root/shared_v/edgeconf_pim.json", "{")
-    assert board.judge(RETURNED) == (False, "FAIL no enabled channel")
+    assert _watch(board) == (False, "FAIL no enabled channel")
+
+
+@pytest.mark.parametrize("seen,passed", [(280, True), (301, False)])
+def test_first_result_of_the_boot_is_kept(tmp_path, seen, passed):
+    """점검을 다시 하거나 접속이 끊겨 명령을 다시 보내도 처음 적은 결과로 판정한다."""
+    board = _returned(tmp_path, uptime=seen)
+    first = _watch(board)
+    assert first[0] is passed
+    board.put("proc/uptime", "340.00 1.00")
+    assert board.judge(RETURNED) == first
+    assert _watch(board) == first
+
+
+def test_result_of_another_boot_is_not_used(tmp_path):
+    board = _returned(tmp_path)
+    _watch(board)
+    board.put("proc/sys/kernel/random/boot_id", "boot-c")
+    assert board.judge(RETURNED) == (False, "FAIL no record of this boot")
+
+
+def test_watch_ends_when_the_record_is_removed(tmp_path):
+    """중지한 뒤 정리가 기록을 지우면 보드에 남은 명령도 끝나고, 기록을 다시 만들지 않는다."""
+    board = _returned(tmp_path, state="degraded")
+    board.put(ANCHOR, "", at=3)
+    board.put("tmp/cam_state/state", "healthy", at=9)
+    assert _watch(board) == (False, "FAIL no record of this boot")
+    assert (tmp_path / ANCHOR).read_text() == "" and board.uptime() < 150
 
 
 # --- 케이스와 plan ---
@@ -330,13 +369,13 @@ class Ssh:
         pass
 
 
-def _run_plan(board, monkeypatch, after_boot=None):
+def _run_plan(board, monkeypatch, after_boot=None, others=()):
     def engine(ssh, profile):
         made = Engine(ssh, profile)
-        made.checks = [c for c in made.checks if c.name == "custom_commands"]
+        made.checks = [*others, *(c for c in made.checks if c.name == "custom_commands")]
         return made
 
-    monkeypatch.setattr("time.sleep", lambda _sec: None)
+    monkeypatch.setattr("time.sleep", lambda sec: board.put("proc/uptime", f"{board.uptime() + int(sec)}.00 1.00"))
     monkeypatch.setattr(setup_mod, "time", Clock())
     monkeypatch.setattr(SetupManager, "_stabilize", lambda _self, _sec: None)
     plan = load_plan(str(ROOT / "plans/fault_injection.yaml"))
@@ -367,6 +406,30 @@ def test_plan_reboots_once_and_judges_the_new_boot(tmp_path, monkeypatch, channe
     assert done.error is None and done.retries_used == 0
     assert board.done().count("systemctl reboot") == 1
     assert not (tmp_path / ANCHOR).exists()
+
+
+def test_board_back_in_time_passes_even_when_the_checks_are_run_again(tmp_path, monkeypatch):
+    class Late(BaseCheck):
+        """처음 한 번은 아직 준비되지 않은 점검. 60초 뒤 모든 점검을 다시 한다."""
+
+        name = "late"
+        answers = ["gstApp is not running", ""]
+
+        def collect(self, _ssh, _profile):
+            return {"reason": self.answers.pop(0)}
+
+        def validate(self, data, _profile):
+            return not data["reason"], data["reason"] or "OK"
+
+    def boot(board):
+        _comes_back()(board)
+        board.put("proc/uptime", "280.00 1.00")
+
+    board = _recording(tmp_path)
+    board.put("proc/sys/kernel/random/boot_id", "11111111-2222-3333-4444-555555555555")
+    done = _run_plan(board, monkeypatch, boot, others=[Late()])
+    assert board.uptime() > 300 and not Late.answers
+    assert done.passed, done
 
 
 def test_plan_reports_why_the_board_was_not_rebooted(tmp_path, monkeypatch):
@@ -460,6 +523,42 @@ def test_reboot_command_that_gave_up_is_not_waited_for(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _sec: pytest.fail("waited"))
     with pytest.raises(RuntimeError, match="^NOT_REBOOTED busy$"):
         SetupManager(RebootSsh("NOT_REBOOTED busy")).run_setup({"reboot_command": "go down", "inject_command": "no"})
+
+
+class StoppedSsh(RebootSsh):
+    """재부팅 명령이 도는 동안 중지 신호를 받는 접속."""
+
+    def run(self, command, **kwargs):
+        if command == "go down":
+            signal.raise_signal(signal.SIGINT)
+        return super().run(command, **kwargs)
+
+
+def test_stop_before_the_reboot_does_not_wait_for_one(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _sec: pytest.fail("waited"))
+    ssh, handler = StoppedSsh("NOT_REBOOTED busy"), signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        SetupManager(ssh).run_setup({"reboot_command": "go down", "inject_command": "no"})
+    assert ssh.commands[-1] == "go down" and signal.getsignal(signal.SIGINT) is handler
+
+
+def test_stop_at_the_reboot_waits_for_the_new_boot(monkeypatch):
+    monkeypatch.setattr(setup_mod, "time", Clock())
+    ssh = StoppedSsh(ConnectionError("gone"))
+    with pytest.raises(KeyboardInterrupt):
+        SetupManager(ssh).run_setup({"reboot_command": "go down", "stabilize_sec": 0, "inject_command": "no"})
+    assert ssh.commands[-2] == "go down" and setup_mod.BOOT_ID_PATH in ssh.commands[-1]
+
+
+def test_reboot_command_works_outside_the_main_thread(monkeypatch):
+    """여러 보드를 함께 시험할 때는 작업 스레드에서 돈다. 거기서는 신호 처리기를 바꿀 수 없다."""
+    monkeypatch.setattr(setup_mod, "time", Clock())
+    done = []
+    thread = threading.Thread(target=lambda: done.append(SetupManager(RebootSsh(ConnectionError("gone"))).run_setup(
+        {"reboot_command": "go down", "stabilize_sec": 0})))
+    thread.start()
+    thread.join(60)
+    assert done == [True]
 
 
 @pytest.mark.parametrize("key", ["edgeconf_changes", "ord_vcm_changes"])
