@@ -1,0 +1,33 @@
+# smoke_safe.yaml — 읽기 전용 보드 상태 점검
+#
+# 설정 변경·재부팅·프로세스 종료·파일 쓰기가 없다. 카메라 동작을 검증하는 smoke 와 다른 시험이다.
+# 케이스를 더할 때도 읽기 전용이어야 한다 (tests/test_plans_read_only.py).
+
+name: "Smoke Safe: Observe Only"
+description: "보드 상태와 설정 파일을 읽기만 하는 점검. 설정 변경·재부팅 없음. 카메라 동작 검증은 smoke."
+version: 1
+
+cases:
+  regression:
+    - board_hw_observe_only
+    - config_integrity
+
+execution:
+  stop_on_fail: false
+  # 실패한 케이스를 다시 돌리지 않는다. 다만 프로세스가 아직 안 뜬 것처럼 준비 중으로 보이는
+  # 실패는 verify_retry.py 가 60초 간격으로 두 번까지 다시 읽는다.
+  case_retry: 0
+
+gate:
+  threshold_pass_rate: 1.0
+  allow_known_issue: true
+
+reports:
+  - format: html
+    path: reports/smoke_safe/{timestamp}.html
+  - format: junit
+    path: reports/smoke_safe/{timestamp}.xml
+  - format: json
+    path: reports/smoke_safe/{timestamp}.json
+  - format: markdown_summary
+    path: reports/smoke_safe/{timestamp}.md

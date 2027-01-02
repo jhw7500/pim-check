@@ -12,7 +12,8 @@ Declarative Release Plan YAML 디렉토리. 각 plan 파일은 (a) 어떤 case �
 
 | File | Description |
 |------|-------------|
-| `smoke.yaml` | 빠른 회귀 보호 plan (smoke 케이스만, FW build 직후 sanity check용) |
+| `smoke.yaml` | 빠른 회귀 보호 plan (smoke 케이스만, FW build 직후 sanity check용). 설정을 바꾸고 재부팅한다 |
+| `smoke_safe.yaml`, `smoke_4ch_gate.yaml` | 읽기 전용 plan. 설정을 바꾸거나 파일을 쓰는 케이스를 넣지 않는다 (`tests/test_plans_read_only.py`) |
 | `comprehensive.yaml` | run_comprehensive_verify.py 마이그레이션 결과 (mixed combo + AWB + bps 통합) |
 | `quick_verify.yaml` | comprehensive 와 같은 케이스, finalize 의존 항목 제외 + frame_flow — 빠른 반복용 (릴리스 게이트 아님) |
 | `_template.yaml` | (선택) 새 plan 작성 시 복사용 템플릿. `_` 접두사로 lint/list_plans에서 제외 |
