@@ -1,0 +1,97 @@
+# 녹화하던 분의 중간에 gstApp 을 강제 종료한 뒤, 녹화가 다시 되는지 본다.
+#
+# cam_state 의 healthy 와 PID 교체만으로는 녹화가 다시 되는지 알 수 없다. 이 케이스는 파일을 본다:
+#   - 종료한 분의 다음 1~3번째 분에 시작한 녹화 파일이 켜진 채널마다 생기고 열리는가
+#   - 종료할 때 쓰던 파일이 최종 폴더에 있다면 열리는가
+#   - 그동안 보드가 재부팅하지 않았는가
+#
+# 파일 이름은 시작한 분이다. 종료한 분과 이름이 같은 파일은 재시작한 gstApp 이 덮어쓴 것일 수도,
+# 죽은 gstApp 이 쓰던 것일 수도 있어 새 녹화로 세지 않는다. 15초에 종료하므로 셋째 분의 끝까지는
+# 3분 45초다. 이름이 분 단위라 3분을 조금 넘긴 것까지 통과한다.
+#
+# 완성된 파일만 최종 폴더에 나타나므로 정상 보드는 종료하고 (1 + recording_time)분쯤 뒤에 통과한다.
+# 실패는 (5 + recording_time)분을 넘겨 확정한다. 판정 명령은 종료 1분 뒤에 시작해 그때까지 기다리므로,
+# 명령 제한 시간(10분)에 들어가도록 recording_time 이 5분을 넘으면 종료하지 않고 실패로 남긴다.
+name: "Fault: gstApp Crash During Recording (injected)"
+description: "녹화 도중 gstApp 강제 종료 후 채널마다 녹화가 다시 되는지 검증"
+tags: [fault, injection, recording]
+
+monitor:
+  duration_sec: 0
+
+setup:
+  # 재시도로 다시 통과해도 한 번 녹화가 멈췄던 일은 없어지지 않는다.
+  single_injection: true
+  # 켜진 채널이 모두 녹화 중일 때만 종료한다. 기록: 시각, 가동 시간, boot_id, PID, recording_time, 채널.
+  inject_command: |
+    A=/tmp/pim_fault_recording; rm -f "$A"
+    stop() { echo "NOT_KILLED $*" > "$A"; echo "NOT_KILLED $*"; exit 0; }
+    set -- $(jq -r '.VHL_CAM | .recording_time, ([.i2c2.ch0, .i2c2.ch1, .i2c1.ch2, .i2c1.ch3]
+      | to_entries[] | select(.value.enable == true) | .key)' /root/shared_v/edgeconf_pim.json 2>/dev/null)
+    case "${1:-}" in [1-5]) N=$1; shift ;; *) stop "recording_time=${1:-unreadable}, 1..5 supported" ;; esac
+    [ $# -gt 0 ] || stop "no enabled channel"
+    S=$(date +%s); sleep $(((75 - S % 60) % 60))
+    G=$(pgrep -x gstApp | head -1); [ -n "$G" ] || stop "gstApp not found"
+    F=$(ls -l "/proc/$G/fd" 2>/dev/null)
+    for c in "$@"; do
+      case "$F" in *"-ch$c.mp4.part"*|*"-ch$c.ts.part"*) ;; *) stop "ch$c was not being recorded" ;; esac
+    done
+    echo "KILLED $(date +%s) $(cut -d. -f1 /proc/uptime) $(cat /proc/sys/kernel/random/boot_id) $G $N $*" > "$A" ||
+      { echo ANCHOR_FAILED; exit 0; }
+    pkill -9 -x gstApp
+    sleep 60
+    echo KILLED
+
+checks:
+  # 종료 직후의 stale/prepare 전이는 주입 효과다 (fault_gstapp_crash 와 같다).
+  cam_health:
+    path: null
+  frame_flow:
+    path: null
+  max9296_abi:
+    expected_version: null
+
+  custom_commands:
+    - name: "강제 종료 뒤 3분 안에 채널마다 새 녹화"
+      command: |
+        A=/tmp/pim_fault_recording
+        [ -r "$A" ] || { echo "FAIL no kill record (board rebooted?)"; exit 0; }
+        read -r S T U B G N CH < "$A"
+        [ "$S" = KILLED ] || { echo "FAIL gstApp was not killed: $T $U $B $G $N $CH"; exit 0; }
+        OLD=""; NEW=""; i=$((1 - N))
+        while [ "$i" -le 3 ]; do
+          W=$(date -d "@$((T - T % 60 + i * 60))" +%Y%m%d_%H%M)
+          if [ "$i" -le 0 ]; then OLD="$OLD $W"; else NEW="$NEW $W"; fi
+          i=$((i + 1))
+        done
+        while :; do
+          V=$(cut -d. -f1 /proc/uptime); D=$(($(date +%s) - T - V + U))
+          [ "$(cat /proc/sys/kernel/random/boot_id)" = "$B" ] || { echo "FAIL board rebooted"; exit 0; }
+          [ "${D#-}" -lt 60 ] || { echo "FAIL board clock moved ${D}s, file names cannot be judged"; exit 0; }
+          GOT=""; BAD=""
+          P=$(pgrep -x gstApp | head -1)
+          [ -n "$P" ] && [ "$P" != "$G" ] || BAD=" gstApp did not restart;"
+          for W in $OLD $NEW; do
+            for f in /mnt/sd_cam/*_"$W"00-ch[0-3].* /dev/shm/recordings/*_"$W"00-ch[0-3].*; do
+              case "$f" in *.mp4|*.ts) [ -f "$f" ] || continue ;; *) continue ;; esac
+              L=$(nice -n 19 ffprobe -v error -show_entries format=duration -of csv=p=0 "$f" 2>/dev/null)
+              c=${f%.*}; c=${c##*-}
+              case "$L" in
+                [0-9]*) case "$NEW " in *" $W "*) GOT="$GOT $c=${W#*_}(${L%%.*}s)" ;; esac ;;
+                *) BAD="$BAD $c ${W#*_} does not open;" ;;
+              esac
+            done
+          done
+          for c in $CH; do
+            case "$GOT" in *" ch$c="*) ;; *) BAD="$BAD ch$c no new recording;" ;; esac
+          done
+          [ -n "$BAD" ] || { echo "OK$GOT"; exit 0; }
+          [ $((V - U)) -lt $(((N + 3) * 60 + 135)) ] || { echo "FAIL$BAD new:${GOT:- none}"; exit 0; }
+          sleep 10
+        done
+      expected_regex: "^OK "
+      on_fail: "강제 종료 뒤 녹화가 다시 되지 않았거나 판정할 수 없음"
+
+teardown:
+  recovery_command: "pgrep -x gstApp >/dev/null || { /opt/pim/bin/cam-recoveryctl request gstapp_restart --source pim-check --reason fault_gstapp_recording-cleanup --wait 120 && pgrep -x gstApp >/dev/null; }"
+  recovery_verify_command: "pgrep -x gstApp >/dev/null && rm -f /tmp/pim_fault_recording && echo OK || echo FAIL"

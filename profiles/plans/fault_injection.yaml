@@ -20,6 +20,7 @@ version: 1
 cases:
   regression:
     # 현재 inject_command/recovery_command 적용된 케이스 (수기 명시 — glob 사용 안 함)
+    - fault_gstapp_recording  # 녹화 도중 pkill -9 gstApp → 녹화 재개 검증 (정상 상태에서 시작하도록 맨 앞)
     - fault_gstapp_crash    # pkill -9 gstApp → respawn 검증
     - fault_sd_unmounted    # umount /mnt/sd_cam → remount 검증
 
