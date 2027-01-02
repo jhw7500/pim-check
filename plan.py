@@ -14,7 +14,6 @@ import fnmatch
 import json
 import os
 import re
-import signal
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -655,26 +654,6 @@ def _run_single_case(ssh, profile: dict, case_name: str,
     return results, passed, None
 
 
-def _hold_stop_signals() -> Callable[[], None]:
-    """SIGTERM·SIGINT 를 무시하게 하고, 원래 처리기로 되돌리는 함수를 돌려준다.
-
-    캠페인 시작 전 원본 설정은 이 프로세스의 메모리에만 있다. 마지막 복원이 중지 신호로 끊기면
-    다시 구할 수 없고, 바뀐 설정이 남은 보드의 예약이 풀린다.
-    """
-    def note(_signum, _frame):
-        try:
-            os.write(2, b"[plan teardown] stop signal ignored until the board settings are restored\n")
-        except OSError:  # 출력이 끊겼어도 복원은 계속한다
-            pass
-
-    old = {sig: signal.signal(sig, note) for sig in (signal.SIGTERM, signal.SIGINT)}
-
-    def release():
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
-    return release
-
-
 def execute_plan(plan: Plan, profiles_dir: str,
                  ssh_factory: Callable,
                  setup_factory: Callable | None = None,
@@ -717,6 +696,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
 
     # config.load_profile 사용 (base + case YAML 머지)
     from config import load_profile
+    from setup import hold_stop_signals
 
     resolved = resolve_cases(plan, profiles_dir)
     total = len(resolved)
@@ -959,7 +939,7 @@ def execute_plan(plan: Plan, profiles_dir: str,
         loop_error = exc
         raise
     finally:
-        release_stop_signals = _hold_stop_signals()
+        release_stop_signals = hold_stop_signals()
         if (_mgr_holder and getattr(
                 _mgr_holder[0], "_recovery_outcome_uncertain", False) is True):
             uncertain_recovery = True

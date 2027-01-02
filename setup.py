@@ -7,8 +7,10 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import time
+from typing import Callable
 
 from checks.process import find_process
 
@@ -465,6 +467,32 @@ def readiness_kwargs(profile: dict) -> dict:
     }
 
 
+def hold_stop_signals() -> Callable[[], bool]:
+    """SIGTERM·SIGINT 를 무시하게 하고, 원래 처리기로 되돌리는 함수를 돌려준다.
+    그 함수는 그동안 중지 신호가 왔는지 알려 준다.
+
+    시험 전 원본 설정은 이 프로세스의 메모리에만 있다. 복원이 중지 신호로 끊기면 다시 구할 수
+    없고, 바뀐 설정이 남은 보드의 예약이 풀린다. 신호 처리기를 바꾸므로 주 스레드에서만 부른다.
+    """
+    received = False
+
+    def note(_signum, _frame):
+        nonlocal received
+        received = True
+        try:
+            os.write(2, b"[teardown] stop signal ignored until the board settings are restored\n")
+        except OSError:  # 출력이 끊겼어도 복원은 계속한다
+            pass
+
+    old = {sig: signal.signal(sig, note) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    def release():
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+        return received
+    return release
+
+
 class SetupManager:
     def __init__(self, ssh, reboot_timeout: int = DEFAULT_REBOOT_TIMEOUT,
                  poll_interval: int = BOOT_POLL_INTERVAL):
@@ -488,6 +516,8 @@ class SetupManager:
         # A submitted camera13 request with unverified outcome must not be
         # followed by automatic teardown/reboot from the same manager.
         self._recovery_outcome_uncertain: bool = False
+        # 이번 재부팅에서 접속 단절을 봤는지. 중지로 끊긴 기다림을 이을 때도 쓴다.
+        self._went_down: bool = False
         # run_setup 예외 전에 설정 적용/주입을 시도했는지 기록한다.
         self._setup_mutation_attempted: bool = False
         # healthy 최초 관측 시각(monotonic) — CAM_READY_SETTLE_SEC 경과 판정용.
@@ -840,7 +870,6 @@ class SetupManager:
         if prev_boot_id is None:
             print("  pre-reboot boot_id unavailable — requiring a connectivity loss "
                   "before accepting the target as rebooted")
-        went_down = False
         recovery_attempted = False
         while True:
             start = time.monotonic()
@@ -852,7 +881,7 @@ class SetupManager:
                     if prev_boot_id is not None:
                         new_boot = cur is not None and cur != prev_boot_id
                     else:
-                        new_boot = went_down
+                        new_boot = self._went_down
                     if new_boot:
                         how = ("new boot" if prev_boot_id is not None else
                                "new boot assumed: connectivity was lost, boot_id unverified")
@@ -868,7 +897,7 @@ class SetupManager:
                     else:
                         print(f"  old boot still up after {elapsed}s (reboot pending)")
                 else:
-                    went_down = True
+                    self._went_down = True
                     print(f"  waiting... ({elapsed}/{self.reboot_timeout}s)")
                 time.sleep(self.poll_interval)
                 elapsed = int(time.monotonic() - start)
@@ -886,7 +915,7 @@ class SetupManager:
                 self._recover_board_network()
             else:
                 print("  unknown failure mode — skipping recovery")
-            # 루프 상단에서 경과 시간을 다시 잰다 (went_down 관측은 유지)
+            # 루프 상단에서 경과 시간을 다시 잰다 (_went_down 관측은 유지)
             print("  Recovery attempted, re-polling...")
 
         raise TimeoutError(
@@ -1205,13 +1234,27 @@ class SetupManager:
         reboot 직전의 boot_id 를 읽어 wait_for_boot 에 넘긴다 — 셧다운이 늦어 이전
         부팅이 계속 응답해도 복귀로 오판하지 않는다."""
         prev_boot_id = self._read_boot_id()
+        self._went_down = False
         print(f"Sending reboot... (boot_id {prev_boot_id or 'unavailable'})")
         try:
-            self.ssh.run("reboot")
-        except Exception:
-            pass  # reboot 시 SSH 연결 끊김은 정상
-        time.sleep(10)  # 셧다운 대기
-        self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
+            try:
+                self.ssh.run("reboot")
+            except Exception:
+                pass  # reboot 시 SSH 연결 끊김은 정상
+            time.sleep(10)  # 셧다운 대기
+            self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
+        except KeyboardInterrupt:
+            # 꺼진 보드에는 원본 설정을 되돌릴 수 없고, 보드의 .bak 은 이 부팅에서 케이스
+            # 설정으로 바뀐다. 기다림을 마저 끝낸 뒤 중지해야 호출자의 복원이 성공한다.
+            release_stop_signals = hold_stop_signals()
+            try:
+                print("Stop requested — waiting for the reboot to finish before restoring")
+                self.wait_for_boot(stabilize_sec=stabilize_sec, prev_boot_id=prev_boot_id)
+            except Exception as exc:
+                print(f"WARNING: reboot not confirmed after the stop request: {exc}")
+            finally:
+                release_stop_signals()
+            raise
 
     def reset_and_wait(self, mode: str, stabilize_sec: int, *,
                        ord_changed: bool, source_changed: bool = False,

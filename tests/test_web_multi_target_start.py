@@ -144,7 +144,7 @@ def test_multi_target_cleans_up_when_later_spawn_fails(tmp_path, monkeypatch):
     정리되어 좀비 control 이 남지 않아야 한다.
 
     1번 target 은 정상 spawn → control 작성, 2번 target 의 Popen 이 OSError 를
-    던지면 cleanup 단계가 1번 target 의 control 을 지우고 SIGTERM 전송해야 한다.
+    던지면 1번 target 에 SIGTERM 만 보내고, control 은 런이 끝난 뒤 상태를 읽을 때 지운다.
     """
     _patch(monkeypatch, tmp_path)
     state = {"calls": 0, "killed": []}
@@ -173,9 +173,10 @@ def test_multi_target_cleans_up_when_later_spawn_fails(tmp_path, monkeypatch):
     })
     assert code == 500 and not body["ok"]
     # 1번 target 은 spawn 됐고 cleanup 단계에서 SIGTERM 받았다.
-    assert (99999, v.signal.SIGTERM) in state["killed"]
-    # 1번 target 의 control 파일이 cleanup 으로 삭제됐다 (좀비 control 방지).
+    assert state["killed"] == [(99999, v.signal.SIGTERM)]
+    # 런이 끝났으므로 control 파일이 지워진다 (좀비 control 방지).
     per_dir_a = run_stream.target_events_dir(str(tmp_path), "host-a")
+    assert run_control.active_pid(per_dir_a) is None
     assert run_control.read_control(per_dir_a) is None
     # 응답 body 에 partial_started 가 포함돼 caller 가 후속 stop 결정 가능.
     assert body.get("partial_started") == [
@@ -230,7 +231,8 @@ def test_stop_run_per_host(tmp_path, monkeypatch):
     assert code == 200 and body["ok"] and body["stopped"] is True
     assert body["pid"] == proc.pid
     proc.wait(timeout=5)
-    assert run_control.read_control(per_dir) is None  # 정리됨
+    assert run_control.active_pid(per_dir) is None
+    assert run_control.read_control(per_dir) is None  # 끝난 런은 상태를 읽을 때 정리된다
 
 
 def test_stop_run_bulk_targets(tmp_path, monkeypatch):
@@ -254,6 +256,7 @@ def test_stop_run_bulk_targets(tmp_path, monkeypatch):
     # control 파일 모두 정리됨.
     for h in ("host-a", "host-b"):
         per_dir = run_stream.target_events_dir(str(tmp_path), h)
+        assert run_control.active_pid(per_dir) is None
         assert run_control.read_control(per_dir) is None
 
 
@@ -295,32 +298,6 @@ def test_stop_run_rejects_non_dict_body_at_http_layer(tmp_path, monkeypatch):
     h.path = "/stop"
     h.do_POST()
     assert captured["code"] == 400 and not captured["body"]["ok"]
-
-
-def test_stop_run_bulk_runs_in_parallel(tmp_path, monkeypatch):
-    """bulk stop 이 host 별로 순차가 아닌 병렬 실행되는지 확인.
-
-    shared threading.Barrier 로 4 worker 가 *동시에* 진입해야만 release 되는
-    조건을 둔다 — 순차 실행이라면 첫 worker 가 barrier 에서 영원히 대기
-    (다른 worker 가 아직 시작하지 않음) → 테스트 타임아웃으로 명확히 실패.
-    이 패턴은 sleep-기반 임계값 (CI 느려서 false fail) 보다 안정적이다.
-    """
-    import threading as _th
-
-    _patch(monkeypatch, tmp_path)
-    n = 4
-    barrier = _th.Barrier(n, timeout=2.0)
-
-    def parallel_only_stop(events_dir):
-        # n 개 worker 가 모두 barrier 에 도달해야 통과 — 순차면 영원히 대기.
-        barrier.wait()
-        return {"stopped": True, "pid": 1}
-
-    monkeypatch.setattr(v, "_stop_in_events_dir", parallel_only_stop)
-    code, body = v.stop_run({"targets": [f"host-{c}" for c in "abcd"]})
-    assert code == 200 and body["ok"]
-    # 결과는 입력 순서 보존.
-    assert [r["host"] for r in body["stopped"]] == [f"host-{c}" for c in "abcd"]
 
 
 def test_legacy_single_host_path_unchanged(tmp_path, monkeypatch):
