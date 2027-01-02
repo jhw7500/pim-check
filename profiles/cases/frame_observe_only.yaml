@@ -1,0 +1,10 @@
+# 켜진 채널의 fps 가 설정과 맞는지 읽기만 하는 점검. 12시간을 이어서 보는 기준은 long_watch plan 이 켠다.
+name: "Frame Observe Only"
+description: "채널별 프레임 흐름을 읽기만 한다"
+
+monitor:
+  duration_sec: 0
+
+checks:
+  frame_flow:
+    enabled: true

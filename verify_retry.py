@@ -55,6 +55,8 @@ STABILIZATION_INDICATORS: tuple[str, ...] = (
     "NEED_FRAME_FLOW",
     # 부팅한 지 얼마 안 돼 연속 녹화를 판정할 구간이 아직 차지 않았다 (checks/recording_continuity.py).
     "NEED_RECORDING_WINDOW",
+    # 오래 지켜보는 시간이 아직 차지 않았다 (checks/frame_watch.py).
+    "NEED_FRAME_WATCH",
 )
 
 

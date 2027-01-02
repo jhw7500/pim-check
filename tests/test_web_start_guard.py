@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 import pim_web_viewer as v
 import run_control
@@ -65,7 +66,7 @@ def dash(tmp_path, monkeypatch):
     time.tzset()
     monkeypatch.setattr(v, "REPO_DIR", str(repo))
     monkeypatch.setattr(v, "_producer_events_dir", lambda: str(tmp_path / "events"))
-    monkeypatch.setattr(v, "_list_plans", lambda: ["smoke", "smoke_safe"])
+    monkeypatch.setattr(v, "_list_plans", lambda: ["smoke", "smoke_safe", "long_watch"])
     monkeypatch.setattr(v, "build_state", lambda _path: {"exists": False})
 
     def runs(expected: int) -> list[dict]:
@@ -108,6 +109,25 @@ def test_board_run_starts_only_through_the_reservation(dash, sigchld, plan):
     assert run["argv"][:4] == ["--plan", plan, "--host", BOARD]
     assert run["password"] == "sekret" and run["board"] == "pim"
     assert run_control.read_control(str(tmp / "events"))["pid"] == body["pid"]
+
+
+def test_long_watch_reserves_longer_than_it_runs(dash, sigchld):
+    """긴 예약은 만료 31분 전에 시험을 끝낸다. 12시간으로 잡으면 마지막 몇 분이 예약 밖에서 돈다."""
+    tmp, runs = dash
+    assert _start(plan="smoke")[0] == 200
+    args = (tmp / "control-args").read_text().splitlines()
+    assert args[args.index("--for") + 1] == "12h" and "--long-lease" not in args
+    runs(1)
+    code, body = _start(plan="long_watch")
+    assert code == 200, body
+    args = (tmp / "control-args").read_text().splitlines()
+    assert args[args.index("--for") + 1] == "13h"
+    assert args[args.index("--long-lease") + 1] == "true"
+    assert runs(2)[1]["argv"][:4] == ["--plan", "long_watch", "--host", BOARD]
+    watch = yaml.safe_load((ROOT / "profiles/plans/long_watch.yaml").read_text(encoding="utf-8"))
+    longest = watch["case_overrides"]["monitor"]["duration_sec"]
+    # 감시가 끝난 뒤 접속 복귀를 기다리는 10분과 다시 읽는 2분까지 들어가야 한다
+    assert longest + 12 * 60 < 13 * 3600 - 31 * 60
 
 
 @pytest.mark.parametrize("output, shown", [
