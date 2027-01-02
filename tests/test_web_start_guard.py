@@ -111,23 +111,23 @@ def test_board_run_starts_only_through_the_reservation(dash, sigchld, plan):
     assert run_control.read_control(str(tmp / "events"))["pid"] == body["pid"]
 
 
-def test_long_watch_reserves_longer_than_it_runs(dash, sigchld):
-    """긴 예약은 만료 31분 전에 시험을 끝낸다. 12시간으로 잡으면 마지막 몇 분이 예약 밖에서 돈다."""
+@pytest.mark.parametrize("plan, length, long_lease", [("smoke", "12h", None), ("long_watch", "13h", "true")])
+def test_only_long_watch_takes_a_long_reservation(dash, sigchld, plan, length, long_lease):
     tmp, runs = dash
-    assert _start(plan="smoke")[0] == 200
-    args = (tmp / "control-args").read_text().splitlines()
-    assert args[args.index("--for") + 1] == "12h" and "--long-lease" not in args
-    runs(1)
-    code, body = _start(plan="long_watch")
+    code, body = _start(plan=plan)
     assert code == 200, body
     args = (tmp / "control-args").read_text().splitlines()
-    assert args[args.index("--for") + 1] == "13h"
-    assert args[args.index("--long-lease") + 1] == "true"
-    assert runs(2)[1]["argv"][:4] == ["--plan", "long_watch", "--host", BOARD]
+    assert args[args.index("--for") + 1] == length
+    assert (args[args.index("--long-lease") + 1] if "--long-lease" in args else None) == long_lease
+    assert runs(1)[0]["argv"][:4] == ["--plan", plan, "--host", BOARD]
+
+
+def test_long_watch_reservation_is_longer_than_the_run():
+    """긴 예약은 만료 31분 전에 시험을 끝낸다. 12시간으로 잡으면 마지막 몇 분이 예약 밖에서 돈다."""
     watch = yaml.safe_load((ROOT / "profiles/plans/long_watch.yaml").read_text(encoding="utf-8"))
     longest = watch["case_overrides"]["monitor"]["duration_sec"]
     # 감시가 끝난 뒤 접속 복귀를 기다리는 10분과 다시 읽는 2분까지 들어가야 한다
-    assert longest + 12 * 60 < 13 * 3600 - 31 * 60
+    assert v.RESERVE_LONG["long_watch"] == "13h" and longest + 12 * 60 < 13 * 3600 - 31 * 60
 
 
 @pytest.mark.parametrize("output, shown", [
@@ -220,7 +220,7 @@ def test_multi_target_starts_nothing_when_the_board_is_reserved(dash):
 def restoring():
     """SIGTERM 을 받고도 3초 넘게 복원하는 런."""
     proc = subprocess.Popen(
-        [sys.executable, "-c", "import signal, time\nsignal.signal(signal.SIGTERM, lambda *_: print('term', flush=True))\n"
+        [sys.executable, "-c", "import os, signal, time\nsignal.signal(signal.SIGTERM, lambda *_: os.write(1, b'term\\n'))\n"
          "print('ready', flush=True)\nfor _ in range(300): time.sleep(0.1)"],
         stdout=subprocess.PIPE, text=True, start_new_session=True)
     assert proc.stdout.readline() == "ready\n"

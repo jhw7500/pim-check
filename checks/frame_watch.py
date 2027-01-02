@@ -84,6 +84,8 @@ class _Watch:
         # 죽은 gstApp 이 남긴 파일을 가르려고 앞에서 읽은 것과 달라진 스냅샷만 쓴다
         updated = bool(snap and before and self.seen != before)
         if self.started is None:
+            if data["waiting"] and data["waited_sec"] >= START_WAIT_SEC:
+                return  # 시작하지 못한 것으로 정해졌다. 뒤늦게 프레임이 들어와도 바꾸지 않는다
             data["waited_sec"] = int(now - self.began)
             data["waiting"] = self._not_ready(snap if updated else None, conf, cfg)
             if data["waiting"]:

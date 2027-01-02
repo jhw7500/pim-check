@@ -21,6 +21,7 @@ MAX_ATTEMPTS = int(os.environ.get("PIM_VERIFY_MAX_ATTEMPTS", "3"))
 RETRY_WAIT_SEC = int(os.environ.get("PIM_VERIFY_RETRY_WAIT", "60"))
 
 CPU_UNAVAILABLE = " CPU unavailable"
+FRAME_WATCH = "NEED_FRAME_WATCH"
 
 STABILIZATION_INDICATORS: tuple[str, ...] = (
     "NEED_2_FINALIZES",
@@ -56,7 +57,7 @@ STABILIZATION_INDICATORS: tuple[str, ...] = (
     # 부팅한 지 얼마 안 돼 연속 녹화를 판정할 구간이 아직 차지 않았다 (checks/recording_continuity.py).
     "NEED_RECORDING_WINDOW",
     # 오래 지켜보는 시간이 아직 차지 않았다 (checks/frame_watch.py).
-    "NEED_FRAME_WATCH",
+    FRAME_WATCH,
 )
 
 
@@ -81,8 +82,9 @@ def is_stabilization_fail(results: list) -> bool:
                if isinstance(r, dict) and not r.get("passed") and "known_issue" not in r]
     waiting = [r for r in reasons if is_stabilization_reason(r)]
     if len(waiting) < len(reasons):
-        # CPU 를 못 읽었다는 이유만으로 다른 체크의 실제 실패까지 retry 로 지우지 않는다 (#208)
-        waiting = [r for r in waiting if CPU_UNAVAILABLE not in r]
+        # CPU 를 못 읽었거나(#208) 지켜보는 시간이 차지 않았다는 이유만으로 다른 체크의 실제 실패까지
+        # retry 로 지우지 않는다
+        waiting = [r for r in waiting if CPU_UNAVAILABLE not in r and FRAME_WATCH not in r]
     return bool(waiting)
 
 

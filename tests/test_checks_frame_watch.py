@@ -347,6 +347,16 @@ def test_watch_that_cannot_start_ends_in_minutes(happen, shown, run_plan):
     assert sec < 600
 
 
+@pytest.mark.parametrize("until, passed", [(290, True), (350, False)])
+def test_frames_that_arrive_after_the_start_wait_do_not_start_the_watch(until, passed, run_plan):
+    """프레임이 5분 안에 들어오지 않았으면, 실패로 끝내기 전에 뒤늦게 들어와도 시작하지 않는다."""
+    board = Board()
+    board.codes = [(2, 0, until, "DISABLED")]
+    done, sec = run_plan(board)
+    assert done.passed is passed and (sec < 600) is not passed
+    assert passed or _frame(done)["reason"] == "watch not started in 300s, no frames from ch2 (DISABLED)"
+
+
 def test_restart_before_the_watch_starts_is_not_counted(run_plan):
     """막 켜진 보드에서 프레임이 들어오기 전의 재시작은 세지 않는다."""
     board = Board()
@@ -386,6 +396,15 @@ def test_other_check_that_keeps_failing_ends_the_watch_early(run_plan):
     done, sec = run_plan(board, engine_factory=_with(Other(board, (2 * H, 20 * H))))
     assert not done.passed and sec < 2 * H + 600
     assert len(_frame(done)["data"]["readings"]) > 100
+
+
+@pytest.mark.parametrize("since, until", [(2 * H, 2 * H + 240), (43080, 43230)], ids=["middle", "before-the-end"])
+def test_failure_that_ended_the_watch_is_not_read_away(since, until, run_plan):
+    """세 번 이어서 실패해 끝났으면, 그 점검이 바로 돌아와도 다시 읽어 지우거나 통과로 바꾸지 않는다."""
+    board = Board()
+    done, sec = run_plan(board, engine_factory=_with(Other(board, (since, until))))
+    assert not done.passed and sec < until
+    assert [r["reason"] for r in done.results if r["name"] == "other"] == ["TEMP 95"]
 
 
 def test_verdict_does_not_change_while_waiting_for_other_checks(run_plan):
