@@ -32,7 +32,10 @@ RECORD = "/root/shared_v/pim_boot_frames"
 # 지금까지의 복구 시도 횟수. 케이스의 reboot_command 가 재부팅 전에 같은 명령의 답을 RECORD 에 적는다.
 RECOVERY_COUNT = "jq '[.actions[].attempted] | add' /var/lib/pim-camera/recovery/state.json 2>/dev/null || echo 0"
 # 마지막 부팅의 첫 줄부터 끝까지, 길면 뒤쪽 3000줄. 로그가 도중에 회전했으면 있는 것만 나온다.
-KERN_LOG_COMMAND = ("awk '/Booting Linux on physical CPU/{n=0} {a[n++]=$0} "
+# 이 파일에는 notice 이상만 들어와 'Booting Linux' 줄이 없다. 커널 시각이 줄어든 곳을 새 부팅으로 본다.
+# 같은 부팅에서도 앞뒤 줄의 시각이 조금 뒤바뀔 수 있어 1초 넘게 줄었을 때만이다.
+KERN_LOG_COMMAND = ("awk 'match($0, /\\[ *[0-9]+\\.[0-9]+\\]/) "
+                    "{t=substr($0, RSTART+1, RLENGTH-2)+0; if (t<prev-1) n=0; prev=t} {a[n++]=$0} "
                     "END{for(i=(n>3000?n-3000:0);i<n;i++)print a[i]}' /var/log/cantops/kern.log 2>/dev/null || true")
 
 

@@ -188,18 +188,22 @@ def test_channel_that_starts_later_is_waited_for(tmp_path, monkeypatch):
     assert data["first_frame_sec"]["ch1"] == 89.0
 
 
+def _klog(*lines):
+    return "\n".join(f"2026-10-26 08:53:01.001 kernel[notice][{at:12.6f}] {text}" for at, text in lines)
+
+
 @pytest.mark.parametrize("counters", [{"ch0": 300, "ch1": 300, "ch2": 300, "ch3": 0}, {"ch0": 300, "ch1": 300, "ch2": 300}])
 def test_channel_without_frames_fails_and_keeps_the_kernel_log(tmp_path, monkeypatch, counters):
     """jhw7500/pim-package-jhw#223: 기동 중 CSI 하나가 꺼진 보드."""
     board = Board(tmp_path)
     board.frames(counters, at=60)
-    board.put(KERN, "old boot\n[0.0] Booting Linux on physical CPU 0x0\ncsi timeout")
+    board.put(KERN, _klog((41.5, "old boot"), (0, "Linux version 5.15"), (30.2, "csi timeout")))
     passed, reason, data = _check(board, monkeypatch)
     assert not passed
     assert "ch3 no frames" in reason and "ch0 40.0s" in reason
     assert not is_stabilization_reason(reason)
     assert data["first_frame_sec"]["ch3"] is None
-    assert data["kern_log"] == "[0.0] Booting Linux on physical CPU 0x0\ncsi timeout\n"
+    assert data["kern_log"].strip() == _klog((0, "Linux version 5.15"), (30.2, "csi timeout"))
     assert 120 < board.up <= 130
 
 
@@ -216,11 +220,23 @@ def test_first_frame_after_the_limit_fails(tmp_path, monkeypatch, frames, passed
 @pytest.mark.parametrize("broken", [True, False])
 def test_kernel_log_is_kept_when_only_another_check_fails(tmp_path, monkeypatch, broken):
     board = Board(tmp_path)
-    board.put(KERN, "Booting Linux on physical CPU 0x0\nlater fault")
+    board.put(KERN, _klog((0, "Linux version 5.15"), (70.1, "later fault")))
     passed, reason, data = _check(board, monkeypatch, others=[Other(lambda: broken)])
     assert passed, reason
     assert data["first_frame_sec"]["ch0"] == 40.0
-    assert data.get("kern_log") == ("Booting Linux on physical CPU 0x0\nlater fault\n" if broken else None)
+    assert data.get("kern_log") == (
+        _klog((0, "Linux version 5.15"), (70.1, "later fault")) + "\n" if broken else None)
+
+
+def test_kernel_log_starts_at_the_last_boot_and_keeps_the_end(tmp_path):
+    """이 파일에는 notice 이상만 들어와 'Booting Linux' 줄이 없다. 커널 시각이 0 으로 돌아간 곳이 새 부팅이다."""
+    board = Board(tmp_path)
+    boot = [(0, "Linux version 5.15"), (24.0015, "one"), (24.001499, "two, a moment earlier"), (90, "last")]
+    board.put(KERN, _klog((0, "Linux version 5.15"), (33.1, "old fault"), *boot))
+    assert board.run(boot_frames.KERN_LOG_COMMAND).strip() == _klog(*boot)
+    board.put(KERN, _klog((0, "Linux version 5.15"), (90, "early"), *((100 + n, f"line {n}") for n in range(3000))))
+    kept = board.run(boot_frames.KERN_LOG_COMMAND).strip().splitlines()
+    assert len(kept) == 3000 and kept[0].endswith("line 0") and kept[-1].endswith("line 2999")
 
 
 @pytest.mark.parametrize("back", [True, False])
@@ -424,7 +440,7 @@ def test_one_failed_boot_fails_the_plan_and_the_rest_still_run(tmp_path, monkeyp
 
     def second():
         board.frames({"ch0": 300, "ch1": 300, "ch2": 0, "ch3": 0}, at=60)
-        board.put(KERN, "Booting Linux on physical CPU 0x0\nfirmware transfer stalled")
+        board.put(KERN, _klog((0, "Linux version 5.15"), (12.5, "firmware transfer stalled")))
 
     plan, done, gate = _run_plan(board, monkeypatch, {2: second}, 4)
     assert [d.passed for d in done] == [True, False, True, True]
@@ -442,12 +458,15 @@ def test_one_failed_boot_fails_the_plan_and_the_rest_still_run(tmp_path, monkeyp
 
 def test_boot_that_fails_on_another_check_keeps_its_own_kernel_log(tmp_path, monkeypatch):
     board = Board(tmp_path / "board")
-    boots = {n: lambda n=n: board.put(KERN, f"Booting Linux on physical CPU 0x0\nboot {n}") for n in (1, 2, 3)}
+    # 로그는 재부팅을 넘어 이어진다
+    lines = [(0, "Linux version 5.15"), (40.25, "boot 1"), (0, "Linux version 5.15"), (39.5, "boot 2"),
+             (0, "Linux version 5.15"), (41.0, "boot 3")]
+    boots = {n: lambda n=n: board.put(KERN, _klog(*lines[:2 * n])) for n in (1, 2, 3)}
     _plan, done, gate = _run_plan(board, monkeypatch, boots, 3, other=2)
     assert [d.passed for d in done] == [True, False, True] and gate.verdict == "FAIL"
     assert [r["passed"] for r in done[1].results] == [True, False]
     assert [d.results[0]["data"].get("kern_log") for d in done] == [
-        None, "Booting Linux on physical CPU 0x0\nboot 2\n", None]
+        None, _klog((0, "Linux version 5.15"), (39.5, "boot 2")) + "\n", None]
 
 
 def test_board_that_does_not_come_back_stops_the_plan(tmp_path, monkeypatch):
