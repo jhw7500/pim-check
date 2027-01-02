@@ -87,7 +87,8 @@ class Engine:
         # None 이면 기존 validate 경로 그대로 (back-compat).
         self.emitter = emitter
         self.emit_context = emit_context or {}
-        self._recovery: str | None = None  # 이번 모니터의 복귀 대기 결과: recovered·timed_out
+        # 이번 모니터의 접속: 한 번이라도 놓치면 "dropped", 복귀를 기다리다 포기하면 "lost"
+        self._link: str | None = None
 
     def run_snapshot(self, retries: int = 1) -> list:
         """모든 체크를 한 번 실행하고 결과 목록을 반환한다.
@@ -197,20 +198,21 @@ class Engine:
 
     def _board_failure(self, boot_before: str | None, interval: int) -> str | None:
         """모니터 동안 보드가 꺼졌거나 재부팅했으면 그 사유, 아니면 None."""
-        if self._recovery == "timed_out":
+        if self._link == "lost":
             return f"BOARD_LOST: no recovery within {DEFAULT_SHUTDOWN_TIMEOUT}s"
         for attempt in range(FINAL_CONTACT_ATTEMPTS):
             if attempt:
                 time.sleep(interval)
             if self.ssh.check_connectivity():
                 break
+            self._link = "dropped"
         else:
             return "BOARD_LOST: no connection at the end of monitoring"
         boot_after = self._read_boot_id()
         if boot_before and boot_after:
             if boot_before != boot_after:
                 return f"BOARD_REBOOTED: boot_id changed during monitoring ({boot_before} -> {boot_after})"
-        elif self._recovery == "recovered":
+        elif self._link == "dropped":
             return "BOARD_REBOOT_UNKNOWN: connection was lost and boot_id could not be compared"
         return None
 
@@ -223,7 +225,7 @@ class Engine:
         이 항목을 retry snapshot 위에 보존하게 한다(#170). 인자와 반환은 _sample_monitor 와 같다.
         """
         interval = self.profile["monitor"]["interval_sec"]
-        self._recovery = None
+        self._link = None
         boot_before = self._read_boot_id()
         results, collected, total = self._sample_monitor(until_pass, duration_sec)
         reason = self._board_failure(boot_before, interval if interval > 0 else 5)
@@ -274,12 +276,12 @@ class Engine:
         while time.time() - start < duration:
             # 스냅샷 실행 전 연결 확인
             if self._detect_thermal_shutdown():
+                self._link = "dropped"
                 consecutive_failures += 1
                 if consecutive_failures >= 2:
                     # 2회 연속 연결 실패 → thermal shutdown 판단
-                    recovered = self._wait_for_recovery()
-                    self._recovery = "recovered" if recovered else "timed_out"
-                    if not recovered:
+                    if not self._wait_for_recovery():
+                        self._link = "lost"
                         break
                     consecutive_failures = 0
                     # 복귀 후 시간 재계산 — 남은 시간만큼 계속

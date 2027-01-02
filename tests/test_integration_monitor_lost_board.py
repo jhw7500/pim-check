@@ -20,6 +20,8 @@ from verify_retry import run_verify_with_retry
 BOOT_A = "11111111-1111-4111-8111-111111111111"
 BOOT_B = "22222222-2222-4222-8222-222222222222"
 DURATION = 300
+# 접속 확인은 0, 6, …, 60, 66초에 온다. 첫 번째는 66초에 한 번만, 두 번째는 표본이 끝난 뒤에만 끊긴다.
+SHORT_DROPS = [lambda t: 60 < t < 70, lambda t: DURATION - 4 < t < DURATION + 3]
 
 
 class _Clock:
@@ -113,7 +115,8 @@ def test_board_lost_before_the_first_sample_fails():
 
 def test_no_sample_with_a_reachable_board_fails():
     """창이 한 표본 길이인데 그때만 끊기면 표본이 없다 — 빈 결과가 통과로 읽히지 않는다."""
-    passed, failed = _case(down=lambda t: t <= 5, duration=5)
+    answers = iter([False, True, True])  # boot_id 는 읽히고, 표본을 뜨려는 접속 확인 두 번만 실패한다
+    passed, failed = _case(down=lambda _t: next(answers, False), duration=5)
     assert not passed
     assert "NO_SAMPLES" in failed["board_connection"]
 
@@ -141,9 +144,10 @@ def test_reboot_before_the_all_pass_sample_fails_with_until_pass():
     assert "BOARD_REBOOTED" in failed["board_connection"]
 
 
-def test_recovery_without_a_known_boot_fails():
-    """끊긴 뒤 돌아왔지만 같은 부팅인지 확인하지 못하면 통과시키지 않는다."""
-    passed, failed = _case(down=lambda t: 60 < t < 200, boot_readable=lambda t: t < 60)
+@pytest.mark.parametrize("down", [lambda t: 60 < t < 200, *SHORT_DROPS])
+def test_recovery_without_a_known_boot_fails(down):
+    """끊긴 뒤 돌아왔지만 같은 부팅인지 확인하지 못하면, 한 번만 끊겼어도 통과시키지 않는다."""
+    passed, failed = _case(down=down, boot_readable=lambda t: t < 60)
     assert not passed
     assert "BOARD_REBOOT_UNKNOWN" in failed["board_connection"]
 
@@ -164,9 +168,10 @@ def test_verify_retry_does_not_erase_the_reboot():
 
 @pytest.mark.parametrize("board", [
     {},                                           # 끊김 없음
-    {"down": lambda t: 60 < t < 64},              # 한 번만 끊김
+    {"down": SHORT_DROPS[0]},                     # 한 번만 끊김
     {"down": lambda t: 60 < t < 200},             # 오래 끊겼지만 같은 부팅으로 돌아옴
-    {"down": lambda t: DURATION - 4 < t < DURATION + 3},  # 창 끝의 짧은 끊김
+    {"down": SHORT_DROPS[1]},                     # 창 끝의 짧은 끊김
+    {"boot_readable": lambda t: False},           # 끊기지 않았으면 boot_id 를 못 읽어도 통과
 ])
 def test_same_boot_still_passes(board):
     assert _case(**board) == (True, {})
