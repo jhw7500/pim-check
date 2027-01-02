@@ -407,6 +407,28 @@ def test_clock_set_before_the_recording_does_not_fail_a_good_board(ahead, after_
     assert minutes - run_plan(Board(now=now, uptime_min=1))[1] in (0, 1)
 
 
+@pytest.mark.parametrize("second", [0, 59])
+@pytest.mark.parametrize("after_sec", [70, 130, 205])
+@pytest.mark.parametrize("ahead", [AHEAD[0], AHEAD[2], AHEAD[5]])
+@pytest.mark.parametrize("recording_min", [2, 3, 10])
+def test_clock_set_while_a_long_file_is_written_does_not_fail_a_good_board(
+        recording_min, ahead, after_sec, second, run_plan):
+    """시계가 바뀔 때 쓰고 있던 파일은 옛 시각의 이름으로 몇 분 더 이어진다."""
+    result, _minutes = run_plan(ClockSet(timedelta(seconds=after_sec), ahead, now=NOW.replace(second=second),
+                                         uptime_min=1, recording_min=recording_min))
+    assert result["passed"], result["reason"]
+
+
+@pytest.mark.parametrize("second", [0, 20, 59])
+@pytest.mark.parametrize("recording_min, passed", [(12, True), (15, False)])
+def test_plan_states_the_longest_file_for_a_clock_set_after_boot(recording_min, passed, second, run_plan):
+    """플랜 설명의 "12분만 넘어도 실패할 수 있다". 누락이 아니라 시간 부족으로 끝난다."""
+    result, _minutes = run_plan(ClockSet(timedelta(seconds=205), timedelta(hours=1), now=NOW.replace(second=second),
+                                         uptime_min=1, recording_min=recording_min))
+    assert result["passed"] is passed
+    assert passed or is_stabilization_reason(result["reason"])
+
+
 MOVED = "board clock changed or board rebooted during the recording"
 
 

@@ -147,7 +147,8 @@ def _set_start(ssh, data: dict, cfg: dict) -> None:
     boot_before, before, read_at = _last_read.get(ssh, (boot, start, now))
     moved = abs(boot - boot_before)
     if moved > _CLOCK_JITTER and before > read_at:  # 판정할 녹화가 아직 시작되지 않았다
-        start = max(start, now.replace(second=0) + MINUTE)
+        # 쓰고 있던 파일은 옛 시각의 이름이라 그 파일이 끝난 뒤부터 본다
+        start = max(start, now.replace(second=0) + data["recording_min"] * MINUTE)
     elif moved >= MINUTE:
         data["moved_sec"] = int(moved.total_seconds())
         return
