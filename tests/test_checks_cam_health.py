@@ -125,6 +125,41 @@ class TestCamHealthValidate(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("recording/ch0:RECORDING_NO_GROWTH", reason)
 
+    def _with_disabled(self, evidence, **extra):
+        """ch0 은 정상, ch2 는 꺼진 스냅샷. gstApp 은 채널마다 두 블록을 같은 내용으로 적는다."""
+        snapshot = json.loads(_snapshot())
+        for block in ("gstreamer", "recording"):
+            snapshot["observations"].append({
+                "block": block, "scope": {"kind": "channel", "id": "ch2", "channels": [2]},
+                "status": "N/A", "code": "DISABLED", "count": 0, "evidence": evidence, **extra})
+        return self.check.validate(_data(json.dumps(snapshot)), CONFIG)
+
+    def test_channel_turned_off_after_a_startup_failure_is_fail(self):
+        passed, reason = self._with_disabled(
+            [{"name": "configured", "source": "gstApp", "value": True}],
+            reason_detail="MAX9296 prepare failed (errno=-6)")
+        self.assertFalse(passed)
+        self.assertEqual(reason, "channels turned off after a startup failure: "
+                                 "ch2 (MAX9296 prepare failed (errno=-6))")
+
+    def test_startup_failure_without_a_reason_is_still_fail(self):
+        passed, reason = self._with_disabled([{"name": "configured", "value": True}])
+        self.assertFalse(passed)
+        self.assertIn("ch2 (no reason given)", reason)
+
+    def test_channel_disabled_in_the_configuration_passes(self):
+        passed, reason = self._with_disabled(
+            [{"name": "configured", "source": "gstApp", "value": False}])
+        self.assertTrue(passed, reason)
+
+    def test_disabled_channel_without_readable_evidence_passes(self):
+        """근거가 없거나 모양이 다르면 지금처럼 통과하고, 예외도 내지 않는다."""
+        for evidence in ([], None, "configured", [None, "configured"],
+                         [{"name": "configured", "value": "true"}], [{"name": "other", "value": True}]):
+            with self.subTest(evidence=evidence):
+                passed, reason = self._with_disabled(evidence)
+                self.assertTrue(passed, reason)
+
     def test_starting_status_is_not_failure(self):
         passed, reason = self.check.validate(
             _data(_snapshot(statuses=("STARTING", "N/A"))), CONFIG)

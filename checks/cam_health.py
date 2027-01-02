@@ -9,10 +9,13 @@ gstApp(2026-08 camera-health v1 내장 빌드, cacb78a)은 실행 중 1초 주�
   비교한다. 보드는 suspend 가 없어 두 시계는 같은 기준이다. boot_id 도 대조해
   이전 부팅 잔존 파일을 stale 로 판정한다. uptime 을 못 읽으면 신선도 미검증을
   결함으로 표면화한다(조용한 skip 금지).
-- 상태: status ∈ {OK, N/A, STARTING} 허용, FAIL 만 결함으로 본다.
+- 상태: status ∈ {OK, N/A, STARTING} 허용, FAIL 은 결함으로 본다.
   (STARTING 은 초기화 중 신호 — aggregator 도 결함으로 안 본다.
    미래 skew 는 mid-read 발행 tolerance(1s)까지만 fresh — 그 이상 미래면
    이전 부팅 잔존 + boot_id 부재 조합이므로 결함.)
+- 꺼진 채널: 설정상 끈 채널도, 기동 중 실패로 끈 채널도 N/A 다. evidence 의
+  configured 가 true 면 설정은 켜졌는데 실패로 꺼진 것이라 결함으로 본다
+  (pim-package camera19 부터. 그 전 gstApp 은 늘 false 라 구별하지 못한다).
 - 부팅 직후: 파일이 아직 없고 uptime < early_boot_grace_sec 이면 hard fail 이
   아니라 stabilization 신호(NEED_PRODUCER_SNAPSHOT_AFTER_BOOT)로 분류해
   retry/pending 기제(verify_retry 단일 출처)에 태운다.
@@ -45,6 +48,14 @@ def _as_float(value, default: float) -> float:
         return float(value)
     except (TypeError, ValueError):
         return float(default)
+
+
+def _off_by_failure(observation: dict) -> bool:
+    """설정은 켜졌는데 기동 중 실패로 꺼진 채널의 N/A 관측인지."""
+    evidence = observation.get("evidence")
+    return isinstance(evidence, list) and any(
+        isinstance(e, dict) and e.get("name") == "configured" and e.get("value") is True
+        for e in evidence)
 
 
 class CamHealthCheck(BaseCheck):
@@ -138,6 +149,7 @@ class CamHealthCheck(BaseCheck):
         failed = []
         malformed = 0
         unknown_statuses = []
+        turned_off = {}
         for o in observations:
             if not isinstance(o, dict):
                 malformed += 1
@@ -148,10 +160,13 @@ class CamHealthCheck(BaseCheck):
             if status not in ("OK", "N/A", "STARTING", "FAIL"):
                 unknown_statuses.append(repr(status))
                 continue
+            scope = o.get("scope")
+            scope_id = scope.get("id") if isinstance(scope, dict) else "?"
             if status == "FAIL":
-                scope = o.get("scope")
-                scope_id = scope.get("id") if isinstance(scope, dict) else "?"
                 failed.append(f"{o.get('block')}/{scope_id}:{o.get('code')}")
+            elif status == "N/A" and _off_by_failure(o):
+                # 같은 채널을 gstreamer·recording 두 블록이 같은 이유로 적는다.
+                turned_off[str(scope_id)] = o.get("reason_detail") or "no reason given"
         if malformed:
             issues.append(f"{malformed} malformed observation entries")
         if unknown_statuses:
@@ -159,6 +174,9 @@ class CamHealthCheck(BaseCheck):
                 f"unrecognized observation status: {', '.join(unknown_statuses)}")
         if failed:
             issues.append(f"FAIL observations: {', '.join(failed)}")
+        if turned_off:
+            issues.append("channels turned off after a startup failure: "
+                          + ", ".join(f"{ch} ({why})" for ch, why in turned_off.items()))
 
         if issues:
             return (False, "; ".join(issues))
