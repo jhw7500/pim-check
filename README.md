@@ -347,6 +347,7 @@ python3 -m pytest tests/ -v    # 256 tests, 93% coverage
 | `smoke` | 빠른 회귀 보호 (PR/build 직후 sanity) | ✅ |
 | `smoke_safe` | 읽기 전용 보드 상태 점검 (설정 변경·재부팅 없음) | — |
 | `smoke_4ch_gate` | 지금 4채널로 동작하는지 확인 (읽기 전용. 4채널이 아니거나, 채널 fps 가 설정에서 10% 넘게 벗어나거나, LED 가 켜져 있으면 FAIL) | — |
+| `recording_continuity` | 최근 30분의 녹화 파일이 켜진 채널마다 빠짐없이 있고 길이가 맞는지 확인 (읽기 전용, 길면 1시간) | — |
 | `comprehensive` | 채널 × 해상도 × 설정 종합 검증 (multi-channel, gate) | — |
 | `channel_verify` | vflip/hflip/ae 토글 (720p+fhd) | ✅ |
 | `nightly` | 야간 전수 회귀 | — |

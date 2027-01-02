@@ -12,11 +12,13 @@ checks/recording.py - 녹화 연속성(세션 완료) 체크
 - ``session_progress`` 설정값(예 "4/4")은 호환을 위해 보존하되, 의미는
   "non-null = 녹화 연속성 검증 요구"로 단순화한다. 채널별 파일/비트레이트 검증은
   custom_commands(BITRATE/파일무결성) + infer_agent(expected_channels) 가 담당한다.
+- ``continuity`` 를 설정하면 세션 수 대신 최근 N분의 파일을 본다 (recording_continuity.py).
 """
 from __future__ import annotations
 
 import re
 
+from checks import recording_continuity
 from checks.base_check import BaseCheck
 
 
@@ -24,6 +26,9 @@ class RecordingCheck(BaseCheck):
     name = "recording"
 
     def collect(self, ssh, config: dict) -> dict:
+        continuity = recording_continuity.settings(config)
+        if continuity:
+            return recording_continuity.collect(ssh, continuity)
         # 현재 부팅(-b)의 최근 200 라인에서 "Session complete" 발생 수를 센다.
         #  - -b: 이전 부팅/케이스의 stale 세션을 세지 않도록 현재 부팅으로 제한.
         #  - -n 200: --since 의 NTP 의존(부팅 직후 시계 미동기) 회피.
@@ -43,6 +48,9 @@ class RecordingCheck(BaseCheck):
         }
 
     def validate(self, data: dict, config: dict) -> tuple[bool, str]:
+        continuity = recording_continuity.settings(config)
+        if continuity:
+            return recording_continuity.validate(data, continuity)
         # session_progress 는 non-null 이면 "연속성 검증 활성"의 의미만 가지며, 값 자체는
         # 비교에 쓰이지 않는다(예: "4/4" → "1/4" 로 바꿔도 동작 동일).
         expected = config.get("recording", {}).get("session_progress")

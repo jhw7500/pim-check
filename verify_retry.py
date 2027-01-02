@@ -53,6 +53,8 @@ STABILIZATION_INDICATORS: tuple[str, ...] = (
     # — monitor 가 stable-fail 조기 종료 없이 계속 기다리게 한다. 창이 끝나도 지속되면
     # merge 결과가 fail 로 남는다 (checks/frame_flow.py).
     "NEED_FRAME_FLOW",
+    # 부팅한 지 얼마 안 돼 연속 녹화를 판정할 구간이 아직 차지 않았다 (checks/recording_continuity.py).
+    "NEED_RECORDING_WINDOW",
 )
 
 

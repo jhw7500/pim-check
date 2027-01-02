@@ -1,0 +1,16 @@
+# 녹화가 완성되고 있는지 읽기만 하는 점검. 최근 30분을 빠짐없이 보는 기준은 recording_continuity plan 이 켠다.
+name: "Recording Observe Only"
+description: "SD 카드 마운트와 완성된 녹화 유무를 읽기만 한다"
+
+monitor:
+  duration_sec: 0
+
+checks:
+  recording:
+    session_progress: required
+
+  custom_commands:
+    - name: "CAM SD 마운트 상태"
+      command: "mountpoint -q /mnt/sd_cam 2>/dev/null && echo MOUNTED || echo NOT_MOUNTED"
+      expected: "MOUNTED"
+      on_fail: "CAM SD 카드 미마운트 — 녹화가 RAM 에만 남아 오래된 파일부터 지워진다"
