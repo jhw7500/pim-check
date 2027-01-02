@@ -132,6 +132,9 @@ class CamHealthCheck(BaseCheck):
         if not isinstance(observations, list):
             issues.append("observations missing or not a list")
             observations = []
+        elif not observations:
+            # gstApp 은 꺼진 채널도 N/A 로 적는다 — 빈 목록이면 본 것이 없다.
+            issues.append("observations is empty")
         failed = []
         malformed = 0
         unknown_statuses = []

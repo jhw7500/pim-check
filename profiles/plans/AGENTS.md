@@ -53,7 +53,9 @@ case_overrides:
 
 # 합격선 (필수)
 gate:
-  threshold_pass_rate: 1.0   # 0.0~1.0 (1.0 = 모두 통과)
+  threshold_pass_rate: 1.0   # 0.0~1.0 (1.0 = 모두 통과). 지켜보는 중 보드가 꺼지거나 재부팅했거나,
+                             # 끊긴 뒤 재부팅했는지 확인하지 못한 케이스가 하나라도 있으면
+                             # 이 값과 상관없이 FAIL
   allow_known_issue: true    # known_issues 매칭은 WARN으로 통과
   baseline_ref:              # (선택) 이전 릴리스 결과와 비교
     file: reports/comprehensive/baselines/v1_1.json

@@ -10,6 +10,8 @@ import shlex
 import subprocess
 import time
 
+from checks.process import find_process
+
 EDGECONF_PATH = "/root/shared_v/edgeconf_pim.json"
 ORD_VCM_PATH = "/root/shared_v/ord_vcm_conf.json"
 
@@ -905,12 +907,12 @@ class SetupManager:
             return False
 
     def _ready_processes(self, procs: list) -> bool:
-        """2차: 코어 프로세스가 모두 떠 있는지 — pgrep -x(정확) → pgrep -f(폴백).
+        """2차: 코어 프로세스가 모두 떠 있는지 (process 체크와 같은 방식으로 찾는다).
 
         하나라도 없으면 False. procs 가 비면 (주입 안 됨) 항상 True (단계 skip 효과)."""
         for proc in procs:
             try:
-                hit = self.ssh.run(f"pgrep -x {proc}") or self.ssh.run(f"pgrep -f {proc}")
+                hit = find_process(self.ssh, proc)
             except Exception:
                 hit = None
             if not hit:

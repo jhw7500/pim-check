@@ -1207,11 +1207,11 @@ sources:
               channel_count: 0
             verify:
               - name: "i2c-2 AP1302 미응답 (0ch)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "0ch인데 i2c-2에서 AP1302 주소 응답"
               - name: "i2c-1 AP1302 미응답 (0ch)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "0ch인데 i2c-1에서 AP1302 주소 응답"
           - name: "1ch_ch0"
@@ -1224,11 +1224,11 @@ sources:
               channel_count: 1
             verify:
               - name: "i2c-2 single mode 확인 (ch0 only → 3c)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch0 기대 single인데 0x11 또는 0x12가 응답함"
               - name: "i2c-1 AP1302 미응답 (1ch_ch0)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch0인데 i2c-1에 AP1302 응답"
           - name: "1ch_ch1"
@@ -1241,11 +1241,11 @@ sources:
               channel_count: 1
             verify:
               - name: "i2c-2 single mode 확인 (ch1 only → 3c)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch1 기대 single인데 0x11 또는 0x12가 응답함"
               - name: "i2c-1 AP1302 미응답 (1ch_ch1)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch1인데 i2c-1에 AP1302 응답"
           - name: "1ch_ch2"
@@ -1258,11 +1258,11 @@ sources:
               channel_count: 1
             verify:
               - name: "i2c-2 AP1302 미응답 (1ch_ch2)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch2인데 i2c-2에 AP1302 응답"
               - name: "i2c-1 single mode 확인 (ch2 only → 3c)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch2 기대 single인데 0x11 또는 0x12가 응답함"
           - name: "2ch_cross"
@@ -1275,11 +1275,11 @@ sources:
               channel_count: 2
             verify:
               - name: "i2c-2 single mode (2ch_cross → 3c)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "2ch_cross 기대 i2c-2 single인데 0x11 또는 0x12가 응답함"
               - name: "i2c-1 single mode (2ch_cross → 3c)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "2ch_cross 기대 i2c-1 single인데 0x11 또는 0x12가 응답함"
           - name: "2ch_same_bus"
@@ -1292,11 +1292,11 @@ sources:
               channel_count: 2
             verify:
               - name: "i2c-2 dual mode (2ch_same_bus → 11,12)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: "11,12"
                 on_fail: "2ch_same_bus 기대 i2c-2 dual(11,12)이 아님"
               - name: "i2c-1 AP1302 미응답 (2ch_same_bus)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "2ch_same_bus인데 i2c-1에 AP1302 응답"
           - name: "3ch"
@@ -1309,11 +1309,11 @@ sources:
               channel_count: 3
             verify:
               - name: "i2c-2 dual mode (3ch → 11,12)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: "11,12"
                 on_fail: "3ch 기대 i2c-2 dual(11,12)이 아님"
               - name: "i2c-1 single mode (3ch ch2 only → 3c)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "3ch 기대 i2c-1 single인데 0x11 또는 0x12가 응답함"
           - name: "4ch"
@@ -1326,11 +1326,11 @@ sources:
               channel_count: 4
             verify:
               - name: "i2c-2 dual mode (4ch → 11,12)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: "11,12"
                 on_fail: "4ch 기대 i2c-2 dual(11,12)이 아님"
               - name: "i2c-1 dual mode (4ch → 11,12)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: "11,12"
                 on_fail: "4ch 기대 i2c-1 dual(11,12)이 아님"
           - name: "1ch_ch3"
@@ -1343,11 +1343,11 @@ sources:
               channel_count: 1
             verify:
               - name: "i2c-2 AP1302 미응답 (1ch_ch3)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch3인데 i2c-2에 AP1302 응답"
               - name: "i2c-1 single mode (ch3 only → 3c)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "1ch_ch3 기대 single인데 0x11 또는 0x12가 응답함"
           - name: "2ch_i2c1"
@@ -1360,11 +1360,11 @@ sources:
               channel_count: 2
             verify:
               - name: "i2c-2 AP1302 미응답 (2ch_i2c1)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "2ch_i2c1인데 i2c-2에 AP1302 응답"
               - name: "i2c-1 dual mode (2ch_i2c1 → 11,12)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: "11,12"
                 on_fail: "2ch_i2c1 기대 i2c-1 dual(11,12)이 아님"
           - name: "3ch_no_ch0"
@@ -1377,11 +1377,11 @@ sources:
               channel_count: 3
             verify:
               - name: "i2c-2 single mode (3ch_no_ch0 ch1 only → 3c)"
-                command: "i2cdetect -y 2 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 2 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: ""
                 on_fail: "3ch_no_ch0 기대 i2c-2 single인데 0x11 또는 0x12가 응답함"
               - name: "i2c-1 dual mode (3ch_no_ch0 → 11,12)"
-                command: "i2cdetect -y 1 2>/dev/null | awk 'NR>1 {for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
+                command: "i2cdetect -y 1 2>/dev/null | awk '/^[0-7]0:/ {n++; for(i=2;i<=NF;i++) if ($i==\"11\" || $i==\"12\") print $i} END {if (n<8) print \"NO_SCAN\"}' | sort -u | tr '\\n' ',' | sed 's/,$//'"
                 expected: "11,12"
                 on_fail: "3ch_no_ch0 기대 i2c-1 dual(11,12)이 아님"
 

@@ -55,6 +55,19 @@ class TestEvaluateGate(unittest.TestCase):
         self.assertEqual(gate.regressions, [])
         self.assertEqual(gate.new_cases, [])
 
+    def test_board_that_went_down_fails_the_plan_below_the_allowed_failures(self):
+        """합격선 98% 안이어도 지켜보는 중 보드가 꺼지거나 재부팅했으면 전체 실패다."""
+        for reason, verdict in (("BOARD_REBOOTED: boot_id changed", "FAIL"),
+                                ("BOARD_LOST: no recovery within 600s", "FAIL"),
+                                ("BOARD_REBOOT_UNKNOWN: boot_id could not be compared", "FAIL"),
+                                ("NO_SAMPLES: nothing was checked", "PASS")):
+            with self.subTest(reason=reason):
+                down = _exe("down", False, [{"name": "board_connection", "passed": False, "reason": reason}])
+                gate = evaluate_gate(_plan({"threshold_pass_rate": 0.98}),
+                                     [down] + [_exe(f"c{i}", True) for i in range(99)])
+                self.assertEqual((gate.verdict, gate.pass_rate), (verdict, 0.99))
+                self.assertEqual(gate.board_down, ["down"] if verdict == "FAIL" else [])
+
     def test_threshold_failure(self):
         plan = _plan({"threshold_pass_rate": 1.0})
         execs = [_exe("a", True), _exe("b", False)]

@@ -381,7 +381,7 @@ scripts/with_pim_board.sh --for 3h --purpose "manual comprehensive" -- \
 | Code | 의미 |
 |------|------|
 | 0 | PASS (모든 case 통과 + warning 없음) |
-| 1 | FAIL (regressions 또는 threshold 미달), 또는 실행 중 예외 |
+| 1 | FAIL (regressions, threshold 미달, 지켜보는 중 보드가 꺼지거나 재부팅했거나 끊긴 뒤 재부팅했는지 확인하지 못함), 또는 실행 중 예외 |
 | 2 | WARN (통과지만 known_issue 발생) |
 | 3 | plan lint 실패 / 파일 없음 / 시작 전 거부 |
 | 4 | 보드 복구를 확인하지 못함. 보드를 확인하기 전에는 다음 plan을 실행하지 않는다. 보드를 점유하지 못했을 때도 4지만, 그때는 `pim_check.py`가 시작되지 않아 출력이 없다 |

@@ -103,6 +103,26 @@ class TestEarlierFailures(unittest.TestCase):
             self.assertNotIn("Retried Cases", text[name])
 
 
+class TestBoardDown(unittest.TestCase):
+    """합격선을 넘고도 실패한 이유가 보고서에 보인다."""
+
+    def test_cases_that_lost_the_board_are_named(self):
+        for board_down in (["gen_a"], []):
+            with self.subTest(board_down=board_down), tempfile.TemporaryDirectory() as tmp:
+                gate = _gate("FAIL" if board_down else "PASS", 0.99)
+                gate.board_down = board_down
+                formats = ("json", "html", "markdown_summary")
+                paths = render_reports(_plan([{"format": f, "path": f"out/{f}"} for f in formats]),
+                                       [_exe("a", True)], gate, host="x", base_path=tmp, timestamp="t")
+                text = {}
+                for path in paths:
+                    with open(path, encoding="utf-8") as f:
+                        text[os.path.basename(path)] = f.read()
+                self.assertEqual(json.loads(text["json"])["gate"].get("board_down"), board_down or None)
+                for name in ("html", "markdown_summary"):
+                    self.assertEqual("Board lost or rebooted, or a reboot could not be ruled out (1)" in text[name], bool(board_down))
+
+
 class TestRenderReports(unittest.TestCase):
 
     def setUp(self):

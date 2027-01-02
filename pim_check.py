@@ -207,7 +207,7 @@ def _run_plan(args) -> int:
     from plan import (
         MixedTargetError, RecoveryUnverifiedError, load_plan, execute_plan,
         load_baseline, evaluate_gate, render_reports, plan_runtime_profile,
-        has_unverified_recovery, earlier_failure_lines,
+        has_unverified_recovery, earlier_failure_lines, board_down_line,
     )
     from setup import SetupManager
     from engine import Engine
@@ -458,6 +458,8 @@ def _run_plan(args) -> int:
     if not args.quiet:
         print()
         print(f"=== Plan {plan.name} {gate_result.verdict}: pass_rate={gate_result.pass_rate} ===")
+        if gate_result.board_down:
+            print(board_down_line(gate_result))
         if gate_result.regressions:
             print(f"Regressions ({len(gate_result.regressions)}): {', '.join(gate_result.regressions)}")
         if gate_result.fixed:
