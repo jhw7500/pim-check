@@ -4,8 +4,8 @@
 # 제품이 카메라를 되살려야 했거나, 기본 점검이 실패하면 plan 이 실패한다. 실패해도 30번을 채우고,
 # 보드가 재부팅에서 돌아오지 않으면 거기서 멈춘다. 보드의 설정은 바꾸지 않는다.
 #
-# 채널별 시간은 JSON 보고서의 executions[].results[] 중 boot_frames 의 data.first_frame_sec 에,
-# 실패한 부팅의 커널 로그는 data.kern_log 에 있다.
+# 채널별 시간은 JSON 보고서의 executions[].results[] 중 boot_frames 의 data.first_frame_sec 에 있다.
+# 어느 점검이 실패했든 그 부팅의 커널 로그는 같은 boot_frames 의 data.kern_log 에 있다.
 #
 # 한 번에 재부팅 시간과 준비 시간을 더해 3~6분으로 보면 1시간 30분~3시간이다(추정, 재지 않았다).
 #   scripts/with_pim_board.sh --for 6h --purpose "reboot repeat" -- \

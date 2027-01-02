@@ -10,8 +10,8 @@ reboot_same_config 케이스가 재부팅 직후에 쓴다. 보드는 읽기만 
 제품이 스스로 되살린 부팅도 첫 기동은 실패한 것이다. 케이스가 재부팅 전에 RECORD 에 적어 둔 복구
 횟수와 지금의 횟수가 다르면 실패로 본다. 보드가 복구 기록 없이 한 번 더 재부팅한 것은 알 수 없다.
 
-실패하면 이번 부팅의 kern.log 를 결과(data.kern_log)에 담는다. 보드가 재부팅에서 돌아오지 않으면
-이 점검까지 오지 못하므로 담을 수 없다.
+이 점검이나 함께 돈 다른 점검이 실패하면 이번 부팅의 kern.log 를 이 점검의 결과(data.kern_log)에
+담는다. 보드가 재부팅에서 돌아오지 않으면 이 점검까지 오지 못하므로 담을 수 없다.
 
 설정 (checks.boot_frames). 켜지 않은 케이스에서는 돌리지 않고 결과에도 남지 않는다:
   enabled: true
@@ -106,9 +106,10 @@ class BootFramesCheck(BaseCheck):
             if (data["uptime_sec"] or 0) > limit or time.monotonic() - began > limit:
                 break
             time.sleep(POLL_SEC)
-        if _problems(data, limit):
-            data["kern_log"] = ssh.run(KERN_LOG_COMMAND)
         return data
+
+    def after_failure(self, ssh) -> dict:
+        return {"kern_log": ssh.run(KERN_LOG_COMMAND)}
 
     def validate(self, data: dict, config: dict) -> tuple[bool, str]:
         found = _problems(data, config["boot_frames"].get("limit_sec", DEFAULT_LIMIT_SEC))

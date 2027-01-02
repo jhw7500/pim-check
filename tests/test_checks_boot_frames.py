@@ -16,11 +16,13 @@ import pytest
 
 import setup as setup_mod
 from checks import boot_frames, checks_for_scope
+from checks.base_check import BaseCheck
 from checks.boot_frames import BootFramesCheck
 from config import load_profile
 from engine import Engine
 from plan import evaluate_gate, execute_plan, list_plans, load_plan, render_reports, resolve_cases
 from setup import SetupManager
+from ssh import SshConnectionError
 from tests.test_checks_frame_flow import REAL_FIRST, _snap
 from verify_retry import is_stabilization_reason
 
@@ -114,12 +116,27 @@ class Board:
         pass
 
 
-def _check(board, monkeypatch, *events, config=CONFIG):
+class Other(BaseCheck):
+    """boot_frames 와 함께 도는 다른 점검. failing() 이 참인 동안 실패한다."""
+    name = "other"
+
+    def __init__(self, failing):
+        self.failing = failing
+
+    def collect(self, _ssh, _config):
+        return {}
+
+    def validate(self, _data, _config):
+        return (False, "broken") if self.failing() else (True, "")
+
+
+def _check(board, monkeypatch, *events, config=CONFIG, others=()):
     monkeypatch.setattr(boot_frames, "time", Clock(board if isinstance(board, Board) else None, events))
-    check = BootFramesCheck()
-    data = check.collect(board, config)
-    passed, reason = check.validate(data, config)
-    return passed, reason, data
+    monkeypatch.setattr("engine.time", Clock())
+    engine = Engine(board, {"checks": config})
+    engine.checks = [BootFramesCheck(), *others]
+    result = engine.run_snapshot()[0]
+    return result["passed"], result["reason"], result["data"]
 
 
 # --- 점검 ---
@@ -194,6 +211,29 @@ def test_first_frame_after_the_limit_fails(tmp_path, monkeypatch, frames, passed
     ok, reason, data = _check(board, monkeypatch)
     assert ok is passed, reason
     assert ("kern_log" in data) is not passed
+
+
+@pytest.mark.parametrize("broken", [True, False])
+def test_kernel_log_is_kept_when_only_another_check_fails(tmp_path, monkeypatch, broken):
+    board = Board(tmp_path)
+    board.put(KERN, "Booting Linux on physical CPU 0x0\nlater fault")
+    passed, reason, data = _check(board, monkeypatch, others=[Other(lambda: broken)])
+    assert passed, reason
+    assert data["first_frame_sec"]["ch0"] == 40.0
+    assert data.get("kern_log") == ("Booting Linux on physical CPU 0x0\nlater fault\n" if broken else None)
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_kernel_log_is_tried_when_the_check_lost_the_board(tmp_path, monkeypatch, back):
+    class Dropping(Board):
+        def run(self, command, **kwargs):
+            if command != boot_frames.KERN_LOG_COMMAND or not back:
+                raise SshConnectionError("down")
+            return super().run(command, **kwargs)
+
+    passed, reason, data = _check(Dropping(tmp_path), monkeypatch)
+    assert not passed and "SSH_ERROR" in reason
+    assert ("kern_log" in data) is back
 
 
 def test_late_start_still_fails_when_it_is_read_again(tmp_path, monkeypatch):
@@ -329,8 +369,9 @@ def test_plan_reboots_thirty_times_and_is_only_run_on_its_own():
     assert repeated == ["reboot_repeat"] and resolve_cases(plan, str(ROOT)) == [("regression", CASE)]
 
 
-def _run_plan(board, monkeypatch, boots, repeat, lost=None):
-    """boots[n] 은 n 번째 재부팅 뒤의 보드를 만든다. lost 번째 재부팅에서는 돌아오지 않는다."""
+def _run_plan(board, monkeypatch, boots, repeat, lost=None, other=None):
+    """boots[n] 은 n 번째 재부팅 뒤의 보드를 만든다. lost 번째 재부팅에서는 돌아오지 않는다.
+    other 번째 재부팅에서는 다른 점검만 실패한다."""
     class Ssh:
         rebooted = 0
 
@@ -354,6 +395,7 @@ def _run_plan(board, monkeypatch, boots, repeat, lost=None):
     def engine(ssh, profile):
         made = Engine(ssh, profile)
         made.checks = [c for c in made.checks if c.name == "boot_frames"]
+        made.checks.append(Other(lambda: Ssh.rebooted == other))
         return made
 
     monkeypatch.setattr("time.sleep", lambda _sec: None)
@@ -391,11 +433,21 @@ def test_one_failed_boot_fails_the_plan_and_the_rest_still_run(tmp_path, monkeyp
         report["path"] = str(tmp_path / f"out.{report['format']}")
     render_reports(plan, done, gate, host="192.0.2.1", base_path=str(tmp_path))
     saved = json.loads((tmp_path / "out.json").read_text())["executions"]
-    [failed] = saved[1]["results"]
+    failed = saved[1]["results"][0]
     assert failed["data"]["first_frame_sec"] == {"ch0": 40.0, "ch1": 40.0, "ch2": None, "ch3": None}
     assert "firmware transfer stalled" in failed["data"]["kern_log"]
     assert all("kern_log" not in run["results"][0]["data"] for run in saved if run["passed"])
     assert f"{CASE} (2/4)" in (tmp_path / "out.markdown_summary").read_text()
+
+
+def test_boot_that_fails_on_another_check_keeps_its_own_kernel_log(tmp_path, monkeypatch):
+    board = Board(tmp_path / "board")
+    boots = {n: lambda n=n: board.put(KERN, f"Booting Linux on physical CPU 0x0\nboot {n}") for n in (1, 2, 3)}
+    _plan, done, gate = _run_plan(board, monkeypatch, boots, 3, other=2)
+    assert [d.passed for d in done] == [True, False, True] and gate.verdict == "FAIL"
+    assert [r["passed"] for r in done[1].results] == [True, False]
+    assert [d.results[0]["data"].get("kern_log") for d in done] == [
+        None, "Booting Linux on physical CPU 0x0\nboot 2\n", None]
 
 
 def test_board_that_does_not_come_back_stops_the_plan(tmp_path, monkeypatch):

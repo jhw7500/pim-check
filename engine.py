@@ -135,6 +135,16 @@ class Engine:
                 "duration_ms": int((time.time() - _check_start) * 1000),
             })
 
+        if not _all_passed(results):
+            for check, result in zip(self.checks, results):
+                if not hasattr(check, "after_failure"):
+                    continue
+                try:
+                    extra = check.after_failure(self.ssh)
+                except (SshTimeoutError, SshConnectionError):
+                    continue
+                if extra:
+                    result["data"] = {**result["data"], **extra}
         return results
 
     def _detect_thermal_shutdown(self) -> bool:
